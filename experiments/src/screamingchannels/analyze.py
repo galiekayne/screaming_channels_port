@@ -1,4 +1,4 @@
-#!/usr/bin/python2
+#!/usr/bin/env python3
 import numpy as np
 
 from matplotlib import pyplot as plt
@@ -56,7 +56,7 @@ def find_starts(config, signal):
         config.sampling_rate, 6)
     trigger = np.absolute(trigger)
     trigger = butter_lowpass_filter(
-        trigger, config.lowpass_freq,config.sampling_rate, 6)
+        trigger, config.lowpass_freq, config.sampling_rate, 6)
 
     transient = 0.0005
     start_idx = int(transient * config.sampling_rate)
@@ -89,7 +89,7 @@ def extract(capture_file, config, average_file_name=None, plot=False):
     average_file_name specifies the file to write the average to (i.e. the
     template candidate).
     """
-    with open(capture_file) as f:
+    with open(capture_file, "rb") as f:
         data = np.fromfile(f, dtype=np.complex64)
 
     assert len(data) != 0, "ERROR, empty data just after measuring"
@@ -107,7 +107,7 @@ def extract(capture_file, config, average_file_name=None, plot=False):
 
     # Quick and dirty fix in case of empty data.
     if len(data) == 0:
-        print "WARNING, empty data after drop start, returning zero trace"
+        print("WARNING, empty data after drop start, returning zero trace")
         return np.zeros(len(template))
 
     # polar discriminator
@@ -170,9 +170,9 @@ def extract(capture_file, config, average_file_name=None, plot=False):
     # appears, and why only with the B210, but never with the N210 and never
     # with the HackRF.
     if traces == []:
-       print "WARNING: Empty data, returning a zero trace"
-       return np.zeros(len(template)) 
-    
+        print("WARNING: Empty data, returning a zero trace")
+        return np.zeros(len(template))
+
     num_reject = int(0.05 * len(traces))
     points = np.asarray(traces).T
     points.sort()
@@ -184,13 +184,13 @@ def extract(capture_file, config, average_file_name=None, plot=False):
     if plot:
         plot_results(config, data, trigger, trigger_avg, trace_starts, traces)
 
-    std = np.std(traces,axis=0)
+    std = np.std(traces, axis=0)
 
-    print "Extracted "
-    print "Number = ",len(traces)
-    print "avg[Max(std)] = %.2E"%avg[std.argmax()]
-    print "Max(u) = Max(std) = %.2E"%(max(std))
-    print "Max(u_rel) = %.2E"%(100*max(std)/avg[std.argmax()]),"%"
+    print("Extracted ")
+    print("Number = ", len(traces))
+    print("avg[Max(std)] = %.2E" % avg[std.argmax()])
+    print("Max(u) = Max(std) = %.2E" % (max(std)))
+    print("Max(u_rel) = %.2E" % (100 * max(std) / avg[std.argmax()]), "%")
 
     return avg
 
@@ -223,14 +223,14 @@ def plot_results(config, data, trigger, trigger_average, starts, traces):
         sides='default', scale_by_freq=None, return_line=None)
 
     if(len(traces) == 0):
-        print "WARNING: no encryption was extracted"
+        print("WARNING: no encryption was extracted")
     else:
         plt.subplot(5, 1, 4)
         for trace in traces:
             plt.plot(trace)
         plt.title("%d aligned traces" % config.num_traces_per_point)
 
-        plt.subplot(5,1,5)
+        plt.subplot(5, 1, 5)
         plt.plot(np.absolute(np.average(traces, axis=0)))
         plt.title("Average of %d traces" % config.num_traces_per_point)
 
