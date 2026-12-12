@@ -114,6 +114,8 @@ OUTFILE = None
 RADIO = None
 RADIO_ADDRESS = None
 REPLAY_FILE = None
+GAIN = None
+BANDWIDTH = None
 COMMUNICATE_SLOW = None
 YKUSH_PORT = None
 
@@ -145,12 +147,16 @@ class EnumType(click.Choice):
               help="Address of the radio (USRP only).")
 @click.option("--replay-file", default=None, type=click.Path(),
               help="IQ capture file to replay when --radio=file.")
+@click.option("--gain", default=None, type=float,
+              help="Overall SDR RX gain in dB (overrides the per-driver default).")
+@click.option("--bandwidth", default=None, type=float,
+              help="SDR RX analog bandwidth in Hz (default 3e6).")
 @click.option("-l", "--loglevel", default="INFO", show_default=True,
               help="The loglevel to be used ([DEBUG|INFO|WARNING|ERROR|CRITICAL])")
 @click.option("-o", "--outfile", default="/tmp/time", type=click.Path(), show_default=True,
               help="The file to write the SDR capture to.")
 def cli(device, baudrate, ykush_port, slowmode, radio, radio_address,
-        replay_file, outfile, loglevel, **kwargs):
+        replay_file, gain, bandwidth, outfile, loglevel, **kwargs):
     """
     Reproduce screaming channel experiments with vulnerable devices.
 
@@ -163,7 +169,7 @@ def cli(device, baudrate, ykush_port, slowmode, radio, radio_address,
     Call any experiment with "--help" for details. You most likely want to use
     "collect".
     """
-    global DEVICE, OUTFILE, RADIO, RADIO_ADDRESS, REPLAY_FILE, BAUD
+    global DEVICE, OUTFILE, RADIO, RADIO_ADDRESS, REPLAY_FILE, GAIN, BANDWIDTH, BAUD
     global COMMUNICATE_SLOW, YKUSH_PORT
     DEVICE = device
     BAUD = baudrate
@@ -171,6 +177,8 @@ def cli(device, baudrate, ykush_port, slowmode, radio, radio_address,
     RADIO = radio
     RADIO_ADDRESS = radio_address
     REPLAY_FILE = replay_file
+    GAIN = gain
+    BANDWIDTH = bandwidth
     COMMUNICATE_SLOW = slowmode
     YKUSH_PORT = ykush_port
 
@@ -202,6 +210,10 @@ def _make_source(frequency, sampling_rate):
         "radio_address": RADIO_ADDRESS,
         "replay_file": REPLAY_FILE,
     }
+    if GAIN is not None:
+        config["gain"] = GAIN
+    if BANDWIDTH is not None:
+        config["bandwidth"] = BANDWIDTH
     return make_source(RADIO.name, frequency, sampling_rate, OUTFILE, config)
 
 

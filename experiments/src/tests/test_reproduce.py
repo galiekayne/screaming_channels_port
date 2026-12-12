@@ -98,3 +98,20 @@ def test_collect_uses_file_source(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     saved = list(target.glob("avg_*.npy"))
     assert saved, "no trace saved"
+
+
+def test_make_source_threads_gain_and_bandwidth(tmp_path, monkeypatch):
+    from screamingchannels import sdr
+    from tests.test_sdr import _patch_soapy
+    _patch_soapy(monkeypatch)
+
+    monkeypatch.setattr(reproduce, "RADIO", reproduce.Radio.HackRF)
+    monkeypatch.setattr(reproduce, "RADIO_ADDRESS", "")
+    monkeypatch.setattr(reproduce, "REPLAY_FILE", None)
+    monkeypatch.setattr(reproduce, "GAIN", 25)
+    monkeypatch.setattr(reproduce, "BANDWIDTH", 2e6)
+    monkeypatch.setattr(reproduce, "OUTFILE", str(tmp_path / "cap"))
+
+    src = reproduce._make_source(2.4e9, 5e6)
+    assert 25 in src._device.gain_overall
+    assert src._device.bandwidth == 2e6

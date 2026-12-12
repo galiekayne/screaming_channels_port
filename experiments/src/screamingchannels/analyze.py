@@ -105,10 +105,12 @@ def extract(capture_file, config, average_file_name=None, plot=False):
 
     # assert len(data) != 0, "ERROR, empty data after drop_start"
 
-    # Quick and dirty fix in case of empty data.
+    # Quick and dirty fix in case of empty data. Use the configured trace
+    # length so this works even with no template (first-run template creation).
+    trace_length = int(config.signal_length * config.sampling_rate)
     if len(data) == 0:
         print("WARNING, empty data after drop start, returning zero trace")
-        return np.zeros(len(template))
+        return np.zeros(len(template) if template is not None else trace_length)
 
     # polar discriminator
     # fdemod = data[1:] * np.conj(data[:-1])
@@ -127,7 +129,6 @@ def extract(capture_file, config, average_file_name=None, plot=False):
 
     # extract at trigger + autocorrelate with the first to align
     traces = []
-    trace_length = int(config.signal_length * config.sampling_rate)
     for start in trace_starts:
         if len(traces) >= config.num_traces_per_point:
             break
@@ -171,7 +172,7 @@ def extract(capture_file, config, average_file_name=None, plot=False):
     # with the HackRF.
     if traces == []:
         print("WARNING: Empty data, returning a zero trace")
-        return np.zeros(len(template))
+        return np.zeros(len(template) if template is not None else trace_length)
 
     num_reject = int(0.05 * len(traces))
     points = np.asarray(traces).T

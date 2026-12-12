@@ -72,3 +72,15 @@ def test_extract_empty_file_returns_zero_trace(tmp_path):
     out = analyze.extract(str(capture), cfg)
     assert out.shape == (trace_len,)
     assert (out == 0).all()
+
+
+def test_extract_empty_data_no_template_returns_zero_trace(tmp_path):
+    # First-run workflow uses template_name=None. If data is empty after
+    # drop_start, extract must return a zero trace of the configured length,
+    # not crash on len(None).
+    cfg = _cfg(template_name=None, drop_start=10.0)
+    capture = tmp_path / "cap"
+    _synthetic_bursts().tofile(str(capture))
+    out = analyze.extract(str(capture), cfg)
+    assert out.shape == (int(cfg.signal_length * cfg.sampling_rate),)
+    assert (out == 0).all()

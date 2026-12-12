@@ -137,23 +137,48 @@ class SoapySource(SDRSource):
         except Exception:
             pass  # not all drivers expose bandwidth
 
+        # The USRP has multiple RX ports; the old UHD path used TX/RX, and the
+        # SoapySDR default (RX2) would capture from the wrong port.
+        if driver == "uhd":
+            try:
+                self._device.setAntenna(SOAPY_SDR_RX, channel,
+                                        config.get("antenna", "TX/RX"))
+            except Exception:
+                pass
+
         self._apply_gains(driver, config, channel)
 
+    # Per-driver default gains, seeded from the values the old osmosdr path used
+    # (HackRF if_gain=44 / bb_gain=40, i.e. high LNA + VGA with the amp off).
+    _DEFAULT_ELEMENT_GAINS = {
+        "hackrf": {"LNA": 40, "VGA": 40, "AMP": 0},
+    }
+    _DEFAULT_OVERALL_GAIN = {"hackrf": 40, "bladerf": 40, "uhd": 40}
+
     def _apply_gains(self, driver, config, channel):
-        # Per-element gains if provided (e.g. {"LNA": 32, "VGA": 40, "AMP": 0}),
-        # else a single overall gain. Defaults are seeded from the values the
-        # old osmosdr path used (if_gain=44, bb_gain=40).
+        self._device.setGainMode(SOAPY_SDR_RX, channel, False)
+
+        # Explicit per-element gains, e.g. {"LNA": 32, "VGA": 40, "AMP": 0}.
         gains = config.get("gains")
         if gains:
-            self._device.setGainMode(SOAPY_SDR_RX, channel, False)
             for element, value in gains.items():
                 self._device.setGain(SOAPY_SDR_RX, channel, element, value)
             return
 
-        default_overall = {"hackrf": 40, "bladerf": 40, "uhd": 40}.get(driver, 40)
-        overall = config.get("gain", default_overall)
-        self._device.setGainMode(SOAPY_SDR_RX, channel, False)
-        self._device.setGain(SOAPY_SDR_RX, channel, overall)
+        # Explicit single overall gain.
+        if "gain" in config:
+            self._device.setGain(SOAPY_SDR_RX, channel, config["gain"])
+            return
+
+        # Per-driver defaults: per-element where we know them (HackRF), else a
+        # single overall gain.
+        element_defaults = self._DEFAULT_ELEMENT_GAINS.get(driver)
+        if element_defaults:
+            for element, value in element_defaults.items():
+                self._device.setGain(SOAPY_SDR_RX, channel, element, value)
+        else:
+            overall = self._DEFAULT_OVERALL_GAIN.get(driver, 40)
+            self._device.setGain(SOAPY_SDR_RX, channel, overall)
 
     def _run(self):
         stream = self._device.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32,
