@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ScreamingChannels"
+version = "2.0"
+description = "Code for the Screaming Channels radio side-channel attacks (Python 3 / SoapySDR)"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "GPL-3.0-or-later" }
+authors = [
+    { name = "S3@EURECOM" },
+]
+dependencies = [
+    "click",
+    "numpy",
+    "scipy",
+    "pyserial",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+# SoapySDR provides the cross-platform SDR layer used for live capture.
+# It is a native module and is normally installed from the PothosSDR bundle
+# (Windows) or system packages (e.g. soapysdr-tools + soapysdr-module-hackrf/
+# bladerf/uhd on Linux) rather than from PyPI. It is optional: the attacks and
+# the file-replay capture source work without it.
+sdr = ["SoapySDR"]
+dev = ["pytest"]
+
+[project.scripts]
+sc-experiment = "screamingchannels.reproduce:cli"
+sc-attack = "screamingchannels.attack:cli"
+
+[tool.setuptools.packages.find]
+include = ["screamingchannels*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

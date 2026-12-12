@@ -5,3 +5,9 @@ meanMatrix*
 POIs*
 P_k*
 _build
+
+# Python build / test artifacts
+*.egg-info/
+__pycache__/
+.pytest_cache/
+*.pyc
