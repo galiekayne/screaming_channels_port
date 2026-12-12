@@ -1,5 +1,4 @@
-#!/usr/bin/python2
-# The collection script has to use Python 2 for GNUradio, so keep using it here.
+#!/usr/bin/env python3
 
 import click
 import numpy as np
@@ -11,7 +10,7 @@ import pickle
 import itertools
 import binascii
 
-from load import load_all,load_one,load_traces
+from .load import load_all, load_one, load_traces
 
 
 # Configuration that applies to all attacks; set by the script entry point (cli()).
@@ -66,7 +65,7 @@ def cov(x, y):
     # Find the covariance between two 1D lists (x and y).
     # Note that var(x) = cov(x, x)
     return np.cov(x, y)[0][1]
- 
+
 hw = [bin(n).count("1") for n in range(256)]
 
 sbox=(
@@ -92,32 +91,239 @@ def intermediate(pt, keyguess):
     # return sbox[tmp] ^ tmp
     return sbox[pt ^ keyguess]
 
-def print_result(bestguess,knownkey,pge):
-    print "Best Key Guess: ",
-    for b in bestguess: print " %02x "%b,
-    print ""
-    
-    print "Known Key:      ",
-    for b in knownkey: print " %02x "%b,
-    print ""
-    
-    print "PGE:            ",
-    for b in pge: print "%03d "%b,
-    print ""
+def print_result(bestguess, knownkey, pge):
+    print("Best Key Guess: ", end="")
+    for b in bestguess:
+        print(" %02x " % b, end="")
+    print("")
 
-    print "SUCCESS:        ",
+    print("Known Key:      ", end="")
+    for b in knownkey:
+        print(" %02x " % b, end="")
+    print("")
+
+    print("PGE:            ", end="")
+    for b in pge:
+        print("%03d " % b, end="")
+    print("")
+
+    print("SUCCESS:        ", end="")
     tot = 0
-    for g,r in zip(bestguess,knownkey):
-        if(g==r):
-            print "  1 ",
+    for g, r in zip(bestguess, knownkey):
+        if(g == r):
+            print("  1 ", end="")
             tot += 1
         else:
-            print "  0 ",
-    print ""
-    print "NUMBER OF CORRECT BYTES: %d"%tot
+            print("  0 ", end="")
+    print("")
+    print("NUMBER OF CORRECT BYTES: %d" % tot)
 
 
-### ATTACKS ###
+### ATTACK CORES (hardware-free, directly testable) ###
+
+def tra_create_core(traces, plaintexts, keys, template_dir,
+                    num_key_bytes=16, num_pois=2, poi_spacing=5, plot=False):
+    """
+    Build a template from traces and write it to template_dir.
+
+    keys is a list of key rows: a single row means a fixed key, otherwise one
+    row per trace.
+    """
+    try:
+        os.makedirs(template_dir)
+    except OSError:
+        if not path.isdir(template_dir):
+            raise
+
+    if plot:
+        plt.plot(np.average(traces, axis=0), 'b')
+        plt.show()
+
+    fixed_key = (np.shape(keys)[0] == 1)
+
+    for knum in range(num_key_bytes):
+        if(fixed_key):
+            tempSbox = [sbox[plaintexts[i][knum] ^ keys[0][knum]] for i in range(len(traces))]
+        else:
+            tempSbox = [sbox[plaintexts[i][knum] ^ keys[i][knum]] for i in range(len(traces))]
+
+        tempHW = [hw[s] for s in tempSbox]
+
+        # Sort traces by HW - one blank list for each Hamming weight
+        tempTracesHW = [[] for _ in range(9)]
+        for i, trace in enumerate(traces):
+            HW = tempHW[i]
+            tempTracesHW[HW].append(trace)
+
+        for HW in range(9):
+            assert len(tempTracesHW[HW]) != 0, \
+                "No trace with HW = %d, try increasing the number of traces" % HW
+
+        tempTracesHW = [np.array(tempTracesHW[HW]) for HW in range(9)]
+
+        tempMeans = np.zeros((9, len(traces[0])))
+        for i in range(9):
+            tempMeans[i] = np.average(tempTracesHW[i], 0)
+
+        tempSumDiff = np.zeros(len(traces[0]))
+        for i in range(9):
+            for j in range(i):
+                tempSumDiff += np.abs(tempMeans[i] - tempMeans[j])
+
+        if plot:
+            plt.plot(tempSumDiff, label="subkey %d" % knum)
+            plt.legend()
+
+        POIs = []
+        for i in range(num_pois):
+            nextPOI = tempSumDiff.argmax()
+            POIs.append(nextPOI)
+            poiMin = max(0, nextPOI - poi_spacing)
+            poiMax = min(nextPOI + poi_spacing, len(tempSumDiff))
+            for j in range(poiMin, poiMax):
+                tempSumDiff[j] = 0
+
+        meanMatrix = np.zeros((9, num_pois))
+        covMatrix = np.zeros((9, num_pois, num_pois))
+        for HW in range(9):
+            for i in range(num_pois):
+                meanMatrix[HW][i] = tempMeans[HW][POIs[i]]
+                for j in range(num_pois):
+                    x = tempTracesHW[HW][:, POIs[i]]
+                    y = tempTracesHW[HW][:, POIs[j]]
+                    covMatrix[HW, i, j] = cov(x, y)
+
+        with open(path.join(template_dir, 'POIs_%d' % knum), 'wb') as fp:
+            pickle.dump(POIs, fp)
+        with open(path.join(template_dir, 'covMatrix_%d' % knum), 'wb') as fp:
+            pickle.dump(covMatrix, fp)
+        with open(path.join(template_dir, 'meanMatrix_%d' % knum), 'wb') as fp:
+            pickle.dump(meanMatrix, fp)
+
+    if plot:
+        plt.show()
+
+
+def tra_attack_core(traces, plaintexts, atkKey, template_dir,
+                   num_key_bytes=16, plot=False):
+    """
+    Apply a previously built template to recover the key.
+
+    Returns (bestguess, pge).
+    """
+    if plot:
+        plt.plot(np.average(traces, axis=0), 'b')
+        plt.show()
+
+    bestguess = [0] * 16
+    pge = [256] * 16
+
+    for knum in range(0, num_key_bytes):
+        with open(path.join(template_dir, 'POIs_%d' % knum), 'rb') as fp:
+            POIs = pickle.load(fp, encoding="latin1")
+        with open(path.join(template_dir, 'covMatrix_%d' % knum), 'rb') as fp:
+            covMatrix = pickle.load(fp, encoding="latin1")
+        with open(path.join(template_dir, 'meanMatrix_%d' % knum), 'rb') as fp:
+            meanMatrix = pickle.load(fp, encoding="latin1")
+
+        # Ring buffer for keeping track of the last N best guesses
+        window = [None] * 10
+        window_index = 0
+
+        # Running total of log P_k
+        P_k = np.zeros(256)
+        for j, trace in enumerate(traces):
+            a = [trace[poi] for poi in POIs]
+
+            for k in range(256):
+                HW = hw[sbox[plaintexts[j][knum] ^ k]]
+                rv = multivariate_normal(meanMatrix[HW], covMatrix[HW])
+                p_kj = rv.pdf(a)
+                P_k[k] += np.log(p_kj)
+
+            window[window_index] = P_k.argsort()[-1]
+            window_index = (window_index + 1) % len(window)
+
+            if all(k == atkKey[knum] for k in window):
+                print("subkey %d found with %d traces" % (knum, j))
+                break
+        else:
+            print("subkey %d NOT found" % knum)
+
+        bestguess[knum] = P_k.argsort()[-1]
+        pge[knum] = list(P_k.argsort()[::-1]).index(atkKey[knum])
+
+    return bestguess, pge
+
+
+def cra_core(traces, plaintexts, knownkey, num_key_bytes=16, plot=False):
+    """
+    Correlation Radio Analysis core.
+
+    Returns (bestguess, pge, stored_cpas).
+    """
+    traces = np.asarray(traces)
+
+    if plot:
+        for t in traces:
+            plt.plot(t)
+        avg = np.average(traces, axis=0)
+        plt.plot(avg, 'b')
+        plt.show()
+
+        tempSumDiff = np.zeros(np.shape(traces)[1])
+        for i in range(np.shape(traces)[0] - 1 - 5):
+            for j in range(i, i + 5):
+                tempSumDiff += np.abs(traces[i] - traces[j])
+        plt.plot(tempSumDiff)
+        plt.show()
+
+    numtraces = np.shape(traces)[0] - 1
+    numpoint = np.shape(traces)[1]
+
+    bestguess = [0] * 16
+    pge = [256] * 16
+    stored_cpas = []
+
+    for bnum in range(num_key_bytes):
+        cpaoutput = [0] * 256
+        maxcpa = [0] * 256
+        for kguess in range(256):
+            print("Subkey %2d, hyp = %02x: " % (bnum, kguess), end="")
+
+            sumnum = np.zeros(numpoint)
+            sumden1 = np.zeros(numpoint)
+            sumden2 = np.zeros(numpoint)
+
+            hyp = np.zeros(numtraces)
+            for tnum in range(numtraces):
+                hyp[tnum] = hw[intermediate(plaintexts[tnum][bnum], kguess)]
+
+            meanh = np.mean(hyp, dtype=np.float64)
+            meant = np.mean(traces, axis=0, dtype=np.float64)
+
+            for tnum in range(numtraces):
+                hdiff = (hyp[tnum] - meanh)
+                tdiff = traces[tnum, :] - meant
+
+                sumnum = sumnum + (hdiff * tdiff)
+                sumden1 = sumden1 + hdiff * hdiff
+                sumden2 = sumden2 + tdiff * tdiff
+
+            cpaoutput[kguess] = sumnum / np.sqrt(sumden1 * sumden2)
+            maxcpa[kguess] = max(abs(cpaoutput[kguess]))
+
+            print(maxcpa[kguess])
+
+        bestguess[bnum] = int(np.argmax(maxcpa))
+        cparefs = np.argsort(maxcpa)[::-1]
+        pge[bnum] = list(cparefs).index(knownkey[bnum])
+        stored_cpas.append(maxcpa)
+
+    return bestguess, pge, stored_cpas
+
+
+### ATTACKS (click wrappers) ###
 
 @cli.command()
 @click.argument("template_dir", type=click.Path(file_okay=False, writable=True))
@@ -136,95 +342,11 @@ def tra_create(template_dir, num_pois, poi_spacing):
     The template directory is where we store multiple files comprising the
     template; beware that existing files will be overwritten!
     """
-    try:
-        os.makedirs(template_dir)
-    except OSError:
-        # Checking the directory before attempting to create it leads to race
-        # conditions.
-        if not path.isdir(template_dir):
-            raise
-
-    if PLOT:
-        plt.plot(np.average(TRACES,axis=0),'b')
-        plt.show()
-
     tempKey = load_all(KEYFILE)
-    fixed_key = (np.shape(tempKey)[0] == 1)
- 
-    for knum in range(NUM_KEY_BYTES):
-        if(fixed_key):
-            tempSbox = [sbox[PLAINTEXTS[i][knum] ^ tempKey[0][knum]] for i in range(len(TRACES))]
-        else:
-            tempSbox = [sbox[PLAINTEXTS[i][knum] ^ tempKey[i][knum]] for i in range(len(TRACES))]
+    tra_create_core(TRACES, PLAINTEXTS, tempKey, template_dir,
+                    num_key_bytes=NUM_KEY_BYTES, num_pois=num_pois,
+                    poi_spacing=poi_spacing, plot=PLOT)
 
-        tempHW = [hw[s] for s in tempSbox]
-        
-        # Sort traces by HW
-        # Make 9 blank lists - one for each Hamming weight
-        tempTracesHW = [[] for _ in range(9)]
-        
-        # Fill them up
-        for i, trace in enumerate(TRACES):
-            HW = tempHW[i]
-            tempTracesHW[HW].append(trace)
-
-        # Check to have at least a trace for each HW
-        for HW in range(9):
-            assert len(tempTracesHW[HW]) != 0, "No trace with HW = %d, try increasing the number of traces" % HW
-
-        # Switch to numpy arrays
-        tempTracesHW = [np.array(tempTracesHW[HW]) for HW in range(9)]
-
-        # Find averages
-        tempMeans = np.zeros((9, len(TRACES[0])))
-        for i in range(9):
-            tempMeans[i] = np.average(tempTracesHW[i], 0)
-
-        # Find sum of differences
-        tempSumDiff = np.zeros(len(TRACES[0]))
-        for i in range(9):
-            for j in range(i):
-                tempSumDiff += np.abs(tempMeans[i] - tempMeans[j])
-        
-        if PLOT:
-            plt.plot(tempSumDiff,label="subkey %d"%knum)
-            plt.legend()
-
-        # Find POIs
-        POIs = []
-        for i in range(num_pois):
-            # Find the max
-            nextPOI = tempSumDiff.argmax()
-            POIs.append(nextPOI)
-            
-            # Make sure we don't pick a nearby value
-            poiMin = max(0, nextPOI - poi_spacing)
-            poiMax = min(nextPOI + poi_spacing, len(tempSumDiff))
-            for j in range(poiMin, poiMax):
-                tempSumDiff[j] = 0
-
-        # Fill up mean and covariance matrix for each HW
-        meanMatrix = np.zeros((9, num_pois))
-        covMatrix  = np.zeros((9, num_pois, num_pois))
-        for HW in range(9):
-            for i in range(num_pois):
-                # Fill in mean
-                meanMatrix[HW][i] = tempMeans[HW][POIs[i]]
-                for j in range(num_pois):
-                    x = tempTracesHW[HW][:,POIs[i]]
-                    y = tempTracesHW[HW][:,POIs[j]]
-                    covMatrix[HW,i,j] = cov(x, y)
-
-        with open(path.join(template_dir, 'POIs_%d' % knum), 'wb') as fp:
-            pickle.dump(POIs, fp)
-        with open(path.join(template_dir, 'covMatrix_%d' % knum), 'wb') as fp:
-            pickle.dump(covMatrix, fp)
-        with open(path.join(template_dir, 'meanMatrix_%d' % knum), 'wb') as fp:
-            pickle.dump(meanMatrix, fp)
-
-    if PLOT:
-        plt.show()
-    
 
 @cli.command()
 @click.argument("template_dir", type=click.Path(exists=True, file_okay=False))
@@ -237,62 +359,13 @@ def tra_attack(template_dir):
     location of a previously created template with compatible settings (e.g.
     same trace length).
     """
-    if PLOT:
-        plt.plot(np.average(TRACES,axis=0),'b')
-        plt.show()
-    
     atkKey = load_one(KEYFILE)
-    
-    scores = []
-    bestguess = [0]*16
-    pge = [256]*16
-
-    for knum in range(0,NUM_KEY_BYTES):
-        with open(path.join(template_dir, 'POIs_%d' % knum), 'rb') as fp:
-            POIs = pickle.load(fp)
-        with open(path.join(template_dir, 'covMatrix_%d' % knum), 'rb') as fp:
-            covMatrix = pickle.load(fp)
-        with open(path.join(template_dir, 'meanMatrix_%d' % knum), 'rb') as fp:
-            meanMatrix = pickle.load(fp)
-
-        # Ring buffer for keeping track of the last N best guesses
-        window = [None] * 10
-        window_index = 0
-        
-        # Running total of log P_k
-        P_k = np.zeros(256)
-        for j, trace in enumerate(TRACES):
-            # Grab key points and put them in a small matrix
-            a = [trace[poi] for poi in POIs]
-            
-            # Test each key
-            for k in range(256):
-                # Find HW coming out of sbox
-                HW = hw[sbox[PLAINTEXTS[j][knum] ^ k]]
-            
-                # Find p_{k,j}
-                rv = multivariate_normal(meanMatrix[HW], covMatrix[HW])
-                p_kj = rv.pdf(a)
-           
-                # Add it to running total
-                P_k[k] += np.log(p_kj)
-
-            window[window_index] = P_k.argsort()[-1]
-            window_index = (window_index + 1) % len(window)
-
-            if all(k == atkKey[knum] for k in window):
-                print "subkey %d found with %d traces" % (knum, j)
-                break
-        else:
-            print "subkey %d NOT found" % knum
-
-        bestguess[knum] = P_k.argsort()[-1]
-        pge[knum] = list(P_k.argsort()[::-1]).index(atkKey[knum])
-        scores.append(P_k)
-   
+    bestguess, pge = tra_attack_core(TRACES, PLAINTEXTS, atkKey, template_dir,
+                                     num_key_bytes=NUM_KEY_BYTES, plot=PLOT)
     print_result(bestguess, atkKey, pge)
     if BRUTEFORCE:
         brute_force_bitflip(bestguess, atkKey)
+
 
 @cli.command()
 def cra():
@@ -305,73 +378,9 @@ def cra():
     power consumption of the SubBytes step in the first round of AES, using a
     Hamming-weight model.
     """
-    if PLOT:
-        for t in TRACES:
-            plt.plot(t)
-        avg = np.average(TRACES, axis=0)
-        plt.plot(avg, 'b')
-        # np.save("tpl_template.npy",avg)
-        plt.show()
-
-        # 4: Find sum of differences
-        tempSumDiff = np.zeros(np.shape(TRACES)[1])
-        for i in range(np.shape(TRACES)[0]-1-5):
-            for j in range(i, i+5):
-                tempSumDiff += np.abs(TRACES[i] - TRACES[j])
-        plt.plot(tempSumDiff)
-        plt.show()
-    
     knownkey = load_one(KEYFILE)
-    numtraces = np.shape(TRACES)[0]-1
-    numpoint = np.shape(TRACES)[1]
-    
-    bestguess = [0]*16
-    pge = [256]*16
-
-    stored_cpas = []
-
-    for bnum in range(NUM_KEY_BYTES):
-        cpaoutput = [0]*256
-        maxcpa = [0]*256
-        for kguess in range(256):
-            print "Subkey %2d, hyp = %02x: "%(bnum, kguess),
-
-            #Initialize arrays and variables to zero
-            sumnum = np.zeros(numpoint)
-            sumden1 = np.zeros(numpoint)
-            sumden2 = np.zeros(numpoint)
-    
-            hyp = np.zeros(numtraces)
-            for tnum in range(numtraces):
-                hyp[tnum] = hw[intermediate(PLAINTEXTS[tnum][bnum], kguess)]
-
-            #Mean of hypothesis
-            meanh = np.mean(hyp, dtype=np.float64)
-    
-            #Mean of all points in trace
-            meant = np.mean(TRACES, axis=0, dtype=np.float64)
-    
-            for tnum in range(numtraces):
-                hdiff = (hyp[tnum] - meanh)
-                tdiff = TRACES[tnum, :] - meant
-    
-                sumnum = sumnum + (hdiff*tdiff)
-                sumden1 = sumden1 + hdiff*hdiff 
-                sumden2 = sumden2 + tdiff*tdiff
-    
-            cpaoutput[kguess] = sumnum / np.sqrt(sumden1 * sumden2)
-            maxcpa[kguess] = max(abs(cpaoutput[kguess]))
-    
-            print maxcpa[kguess]
-    
-        bestguess[bnum] = np.argmax(maxcpa)
-    
-        cparefs = np.argsort(maxcpa)[::-1]
-    
-        #Find PGE
-        pge[bnum] = list(cparefs).index(knownkey[bnum])
-        stored_cpas.append(maxcpa)
-    
+    bestguess, pge, stored_cpas = cra_core(TRACES, PLAINTEXTS, knownkey,
+                                           num_key_bytes=NUM_KEY_BYTES, plot=PLOT)
     print_result(bestguess, knownkey, pge)
     if BRUTEFORCE:
         brute_force(stored_cpas, knownkey)
@@ -380,13 +389,13 @@ def brute_force_bitflip(startkey, knownkey, n_bits=6):
     knownkey = int(binascii.hexlify(bytearray(knownkey)), 16)
     startkey = int(binascii.hexlify(bytearray(startkey)), 16)
 
-    print "Starting bit-flip  bruteforce: nbytes = %d" % (n_bits)
+    print("Starting bit-flip  bruteforce: nbytes = %d" % (n_bits))
 
     i = 0
-    for i in range(1, n_bits+1):
-        print "Flipping %d bits" % i
-        bit_masks = itertools.combinations([1<<j for j in range(127)], r=i)
-    
+    for i in range(1, n_bits + 1):
+        print("Flipping %d bits" % i)
+        bit_masks = itertools.combinations([1 << j for j in range(127)], r=i)
+
         for masks in bit_masks:
             tmp_key = startkey
             for mask in masks:
@@ -394,10 +403,10 @@ def brute_force_bitflip(startkey, knownkey, n_bits=6):
 
             i += 1
             if tmp_key == knownkey:
-                print "Bruteforce succeeded in %d guesses" % i
+                print("Bruteforce succeeded in %d guesses" % i)
                 return
 
-    print "Bruteforce failed"
+    print("Bruteforce failed")
     import IPython; IPython.embed()
 
 
@@ -408,18 +417,17 @@ def brute_force(scores, knownkey, num_bytes=4, n_scores=128):
     based on scores.
     For each of this bytes, it tries the best n_scores guesses
     """
-    print "Individual score[0]-score[1] for key bytes:"
+    print("Individual score[0]-score[1] for key bytes:")
     diverging = []
     for i, byte_scores in zip(range(16), scores):
         sorted_scores = sorted(byte_scores, reverse=True)
         d = sorted_scores[0] - sorted_scores[1]
-        print i, d
+        print(i, d)
         diverging.append(d)
 
-    print "Starting bruteforce: nbytes = %d, n_scores = %d" % (num_bytes,
-                                                                 n_scores)
+    print("Starting bruteforce: nbytes = %d, n_scores = %d" % (num_bytes,
+                                                               n_scores))
 
-    # Set up the attack based on the params
     attack_bytes = np.argsort(diverging)[:num_bytes]
     attack_list = []
     for i in range(16):
@@ -427,17 +435,17 @@ def brute_force(scores, knownkey, num_bytes=4, n_scores=128):
             attack_list.append(np.argsort(scores[i])[::-1][:n_scores])
         else:
             attack_list.append([np.argmax(scores[i])])
-    
-    print "Attacking keybytes: ", attack_bytes
+
+    print("Attacking keybytes: ", attack_bytes)
 
     i = 0
     for guess in itertools.product(*attack_list):
         i += 1
         if list(guess) == knownkey:
-            print "Bruteforce succeeded in %d guesses" % i
+            print("Bruteforce succeeded in %d guesses" % i)
             return
 
-    print "Bruteforce failed"
+    print("Bruteforce failed")
     import IPython; IPython.embed()
 
 
