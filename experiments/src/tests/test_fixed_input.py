@@ -90,11 +90,55 @@ def test_collect_fixed_key_and_plaintext_from_file(tmp_path, monkeypatch):
     ])
     assert result.exit_code == 0, result.output
 
-    # Despite num_points=3, fixing both key and plaintext collapses each to one line.
+    # A fixed key is set once, so key_.txt holds a single line; a fixed plaintext
+    # is held constant but still collected num_points (=3) times, so pt_.txt and
+    # the avg traces stay aligned at 3 (feeds waveform SNR).
     key_lines = [l for l in (target / "key_.txt").read_text().splitlines() if l.strip()]
     pt_lines = [l for l in (target / "pt_.txt").read_text().splitlines() if l.strip()]
     assert key_lines == ["0f0e0d0c0b0a09080706050403020100"]
-    assert pt_lines == ["aabbccddeeff00112233445566778899"]
+    assert pt_lines == ["aabbccddeeff00112233445566778899"] * 3
 
-    saved = list(target.glob("avg_*.npy"))
-    assert saved, "no trace saved"
+    saved = sorted(target.glob("avg_*.npy"))
+    assert len(saved) == 3
+
+
+def test_collect_fixed_plaintext_aligns_keys_and_traces(tmp_path, monkeypatch):
+    # Fixed plaintext, VARYING key: all three file families must stay aligned at
+    # num_points, not collapse to one.
+    replay, fs = _make_replay_capture(tmp_path)
+    config = {
+        "firmware": {"mode": "tinyaes", "fixed_key": False, "modulate": True,
+                     "fixed_plaintext": True},
+        "collection": {
+            "target_freq": 2.528e9, "sampling_rate": fs,
+            "num_points": 3, "num_traces_per_point": 3,
+            "bandpass_lower": 1.85e6, "bandpass_upper": 1.95e6,
+            "lowpass_freq": 5e3, "drop_start": 0.0,
+            "trigger_rising": True, "trigger_offset": 0.0,
+            "signal_length": 80e-6, "template_name": None,
+            "min_correlation": 0.0,
+        },
+    }
+    cfg_path = tmp_path / "cfg.json"
+    cfg_path.write_text(json.dumps(config))
+    target = tmp_path / "out"
+    target.mkdir()
+
+    monkeypatch.setattr(reproduce.serial, "Serial", _FakeSerial)
+    monkeypatch.setattr(reproduce.serial.tools.list_ports, "comports", lambda: [])
+
+    runner = CliRunner()
+    result = runner.invoke(reproduce.cli, [
+        "--radio=file", "--outfile", str(tmp_path / "cap"),
+        "--device", "/dev/fake", "--replay-file", str(replay),
+        "collect", str(cfg_path), str(target),
+    ])
+    assert result.exit_code == 0, result.output
+
+    pt_lines = [l for l in (target / "pt_.txt").read_text().splitlines() if l.strip()]
+    key_lines = [l for l in (target / "key_.txt").read_text().splitlines() if l.strip()]
+    avg = sorted(target.glob("avg_*.npy"))
+    assert len(pt_lines) == 3
+    assert len(set(pt_lines)) == 1       # the plaintext is held fixed
+    assert len(key_lines) == 3           # the key varies per point
+    assert len(avg) == 3                 # one averaged trace per point

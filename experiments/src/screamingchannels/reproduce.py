@@ -384,15 +384,19 @@ def collect(config, target_path, name, average_out, plot,
     plaintext_is_fixed = user_plaintext is not None or firmware_config.fixed_plaintext
     key_is_fixed = user_key is not None or firmware_config.fixed_key
 
-    # Generate the plaintexts (a single entry when fixed).
+    # Generate the plaintexts. A fixed plaintext is held constant but still
+    # collected num_points times, so pt_/avg_ stay aligned and a fixed-input run
+    # yields enough traces for waveform SNR; the value is only *sent* once.
     if plaintext_is_fixed:
-        plaintexts = [user_plaintext if user_plaintext is not None else os.urandom(16)]
+        fixed_pt = user_plaintext if user_plaintext is not None else os.urandom(16)
+        plaintexts = [fixed_pt] * num_points
     else:
         plaintexts = [os.urandom(16) for _trace in range(num_points)]
     with open(path.join(target_path, 'pt_%s.txt' % name), 'w') as f:
         f.write('\n'.join(binascii.hexlify(p).decode() for p in plaintexts))
 
-    # Generate the key(s) (a single entry when fixed).
+    # Generate the key(s). A fixed key is set once, so a single line suffices
+    # (the attacks read one key); a varying key is one per point.
     if firmware_mode.have_keys:
         if key_is_fixed:
             keys = [user_key if user_key is not None else os.urandom(16)]
@@ -433,6 +437,10 @@ def collect(config, target_path, name, average_out, plot,
             # The key never changes, so we can just set it once and for all.
             _send_key(ser, keys[0])
 
+        if plaintext_is_fixed:
+            # Likewise the plaintext: send it once, not per trace.
+            _send_plaintext(ser, plaintexts[0])
+
         if firmware_config.mode == 'maskaes' or firmware_config.mode == 'maskaes_slow':
             l.debug('Setting masking mode to %d', firmware_config.mask_mode)
             ser.write(b'%d\r\n' % firmware_config.mask_mode)
@@ -446,7 +454,8 @@ def collect(config, target_path, name, average_out, plot,
                 if firmware_mode.have_keys and not key_is_fixed:
                     _send_key(ser, keys[index])
 
-                _send_plaintext(ser, plaintext)
+                if not plaintext_is_fixed:
+                    _send_plaintext(ser, plaintext)
 
                 radio.start()
                 time.sleep(0.03)

@@ -54,8 +54,13 @@ POWER_LABELS = {
 # --- Pure helpers (unit-tested) ---------------------------------------------
 
 def build_collect_cmd(radio, device, config_file, collection_dir,
-                      plot=True, fixed_key=None):
-    """Build the argv for a ``sc-experiment ... collect`` run (no sudo)."""
+                      plot=False, fixed_key=None):
+    """Build the argv for a ``sc-experiment ... collect`` run (no sudo).
+
+    ``plot`` defaults to False: an automated sweep must not pass ``--plot``, or
+    collection trips the ``num_traces_per_point <= 200`` assert and blocks on a
+    per-point ``plt.show()`` waiting for a human.
+    """
     cmd = [
         'sc-experiment',
         '--radio=%s' % radio,

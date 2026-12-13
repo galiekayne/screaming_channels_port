@@ -10,6 +10,19 @@ def test_build_collect_cmd_basic():
     assert "out/" in cmd
 
 
+def test_build_collect_cmd_omits_plot_by_default():
+    # Unattended sweeps must not pass --plot: it trips the <=200-trace assert
+    # and blocks on plt.show() per point.
+    cmd = automation.build_collect_cmd("USRP_mini", "/dev/ttyACM0", "c.json", "out/")
+    assert "--plot" not in cmd
+
+
+def test_build_collect_cmd_plot_opt_in():
+    cmd = automation.build_collect_cmd("USRP_mini", "/dev/ttyACM0", "c.json", "out/",
+                                       plot=True)
+    assert "--plot" in cmd
+
+
 def test_build_collect_cmd_fixed_key():
     cmd = automation.build_collect_cmd("HackRF", "/dev/x", "c.json", "o/",
                                        fixed_key="ab" * 16)

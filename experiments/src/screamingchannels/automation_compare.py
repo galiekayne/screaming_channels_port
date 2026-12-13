@@ -19,9 +19,9 @@ from datetime import datetime
 
 import click
 
+from . import automation
 from .automation import (
     ATTACK_TIMEOUT,
-    BASE_TRACE_DIR,
     CONFIG_FILE,
     DEVICE,
     END_POINT,
@@ -33,15 +33,42 @@ from .automation import (
     _sudo_prefix,
     build_attack_cmd,
     collect_traces,
-    create_folders,
     get_available_traces,
     set_power,
 )
 
 # Compare run defaults.
+DATE = datetime.now().strftime('%Y%m%d')
 REUSE_TRACE_DIR = None        # set to reuse an existing collection instead of collecting
 TEMPLATE_DIR = None           # set to also run tra_attack; else cra only
-RESULTS_DIR = '../results/%s_compare_results/' % datetime.now().strftime('%Y%m%d')
+BASE_TRACE_DIR = '../traces/'
+RESULTS_DIR = '../results/%s_compare_results/' % DATE
+
+
+def apply_settings(device, radio, config_file):
+    """Push the CLI collection settings into the shared automation globals.
+
+    collect_traces / build_collect_cmd read automation's module globals, so
+    without this the compare run would always collect with automation's
+    hardcoded defaults regardless of the CLI options.
+    """
+    automation.DEVICE = device
+    automation.RADIO = radio
+    automation.CONFIG_FILE = config_file
+
+
+def compare_folders(power_level):
+    """Build (and create) this compare run's own collection/results dirs.
+
+    Unlike automation.create_folders, results land under the compare RESULTS_DIR
+    so the "results in ..." message points at the directory actually written.
+    """
+    collection_dir = '%s%s_compare_TX_%s_%dTraces/' % (
+        BASE_TRACE_DIR, DATE, power_level, NUM_COLLECTION_TRACES)
+    results_subdir = '%s%s/' % (RESULTS_DIR, power_level)
+    os.makedirs(collection_dir, exist_ok=True)
+    os.makedirs(results_subdir, exist_ok=True)
+    return collection_dir, results_subdir
 
 
 def attack_cmds_for_run(data_path, num_traces, start_point, end_point,
@@ -98,6 +125,7 @@ def run_compare(power_level, collection_dir, results_subdir, template_dir=None):
 @click.option("--power-levels", default=",".join(POWER_LEVELS), show_default=True)
 def main(device, radio, config_file, template_dir, reuse_trace_dir, power_levels):
     """Collect once per power level, then attack with cra and (optionally) tra."""
+    apply_settings(device, radio, config_file)
     os.makedirs(RESULTS_DIR, exist_ok=True)
     levels = [p for p in power_levels.split(",") if p]
 
@@ -108,7 +136,7 @@ def main(device, radio, config_file, template_dir, reuse_trace_dir, power_levels
             results_subdir = os.path.join(RESULTS_DIR, power_level) + '/'
             os.makedirs(results_subdir, exist_ok=True)
         else:
-            collection_dir, results_subdir = create_folders(power_level)
+            collection_dir, results_subdir = compare_folders(power_level)
             set_power(device, power_level)
             time.sleep(2)
             collect_traces(power_level, collection_dir)
