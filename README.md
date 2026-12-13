@@ -121,9 +121,12 @@ To use this repository you will need:
    5MHz should be enough. We have conducted our experiments with a [HackRF](https://greatscottgadgets.com/hackrf/) and,
    especially for the long range attacks, a [USRP N210](https://www.ettus.com/product/details/UN210-KIT) populated with an
    [SBX](https://www.ettus.com/product/details/SBX) daughter board. Our code
-   also supports the [USRP B200 mini](https://kb.ettus.com/B200/B210/B200mini/B205mini) and the [BladeRF](https://nuand.com/) (complete attack not tested yet with B200 mini or BladeRF).
-   In general, it is very easy to add support for any radio which is supported
-   in GNU Radio.
+   also supports the [USRP B200 mini](https://kb.ettus.com/B200/B210/B200mini/B205mini) and the [BladeRF](https://nuand.com/).
+   The laptop tooling now talks to the radio through
+   [SoapySDR](https://github.com/pothosware/SoapySDR), so any radio with a
+   SoapySDR driver is supported, including the HackRF Pro. This also means the
+   tooling runs on Windows, Linux and macOS (see
+   [Trace collection](#Collection) for install details).
 
 3. Short range attacks may succeed with a simple off-the-shelf WiFi or BT
    antenna. For the long range attacks, a directional high-gain antenna is
@@ -266,18 +269,20 @@ You can also write your own functions and experiment.
 
 ### <a name="Collection"></a>Trace collection
 
-To start, you first have to install the "Screaming Channels tools".
-You can use
+To start, you first have to install the "Screaming Channels tools". The tooling
+runs on **Python 3**:
 
 ```
 cd experiments/src/
-python2 setup.py develop --user
+pip install -e .
 ```
-or
-```
-cd experiments/src/
-python2 setup.py install [--user]
-```
+
+For **live SDR capture** you also need SoapySDR and the driver for your radio.
+On Windows install the [PothosSDR bundle](https://github.com/pothosware/PothosSDR);
+on Linux install `soapysdr-tools` plus `soapysdr-module-hackrf` /
+`-bladerf` / `-uhd`; on macOS use `brew install soapysdr`. `sc-attack` and the
+hardware-free `--radio=file` replay mode work without SoapySDR. See
+[experiments/README.md](experiments/README.md) for more detail.
 
 Now you should be able to run `sc-experiment` and `sc-attack`.
 The first one is for trace collection and other experiments, whereas the second
@@ -445,16 +450,11 @@ may take a while, the script will tell you the expected duration.
 
 ### <a name="Attacks"></a>Attacks
 
-If you haven't installed the tools yet, do with either
+If you haven't installed the tools yet, do so with:
 
 ```
 cd experiments/src/
-python2 setup.py develop --user
-```
-or
-```
-cd experiments/src/
-python2 setup.py install [--user]
+pip install -e .
 ```
 
 There are two attacks available (code based on the [ChipWhisperer](https://newae.com/tools/chipwhisperer/)):
@@ -612,7 +612,7 @@ to `sc2daredevil.py`:
 We can now convert 5000 traces (each obtained by averaging 500 encryptions) to Daredevil with the following command:
 
 ```
-python2.7 src/screamingchannels/sc2daredevil.py /traces/tinyaes_anechoic_10m_080618_template "" 5000 
+python3 src/screamingchannels/sc2daredevil.py /traces/tinyaes_anechoic_10m_080618_template "" 5000 
 ```
 
 

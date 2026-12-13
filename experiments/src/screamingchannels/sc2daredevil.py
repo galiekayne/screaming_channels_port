@@ -1,20 +1,27 @@
+#!/usr/bin/env python3
 import sys
 import numpy as np
 import struct
 
-from binascii import unhexlify
-from os import chdir, getcwd
-from os.path import isfile, abspath
+from os.path import abspath
 
-from load import load_traces, load_all
+try:
+    from .load import load_traces, load_all
+except ImportError:  # allow running as a plain script
+    from load import load_traces, load_all
+
 
 def main(trace_directory, trace_name, number):
     trace_directory = abspath(trace_directory)
     ptfile = '%s/pt_%s.txt' % (trace_directory, trace_name)
 
-    pt_data = load_all(ptfile, number=number)[:-1]
-    textin = np.array(pt_data)
+    pt_data = load_all(ptfile, number=number)
     traces = load_traces('%s/avg_%s' % (trace_directory, trace_name), number)
+
+    # Keep plaintexts and traces aligned (load_all already skips blank lines).
+    n = min(len(pt_data), traces.shape[0])
+    textin = np.array(pt_data[:n])
+    traces = traces[:n]
 
     assert traces.shape[0] == textin.shape[0]
 
@@ -32,16 +39,14 @@ def main(trace_directory, trace_name, number):
     print("trace_type=f")
     print("transpose=true")
     print("index=0")
-    print("nsamples=%d"% traces.shape[1])
-    print("trace=tracefile %d %d"%(traces.shape[0], traces.shape[1]))
+    print("nsamples=%d" % traces.shape[1])
+    print("trace=tracefile %d %d" % (traces.shape[0], traces.shape[1]))
     print("")
     print("[Guesses]")
     print("files=1")
     print("guess_type=u")
     print("transpose=true")
-    print("guess=plaintext %d %d"%(textin.shape[0], textin.shape[1]))
-
-
+    print("guess=plaintext %d %d" % (textin.shape[0], textin.shape[1]))
 
 
 if __name__ == '__main__':
