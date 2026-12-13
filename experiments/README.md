@@ -50,6 +50,65 @@ Select the radio with `--radio`: `HackRF`, `bladeRF`, `USRP`, `USRP_mini`, or
 `file` for replay. The HackRF Pro and BladeRF are driven through SoapySDR. For a
 networked USRP, pass its address with `--radio-address`.
 
+## Fixed key / fixed plaintext collection
+
+`collect` can hold the AES key and/or the plaintext fixed across a run — useful
+for repeatable captures, waveform SNR, and template building. Each value can be
+given inline as 32 hex chars or read from a file (one 16-byte value as 32 hex
+chars). Precedence per value is **file > hex > random**, and supplying either a
+hex value or a file makes that value fixed regardless of the config flags:
+
+```
+sc-experiment --radio=file --replay-file=capture.cf32 collect \
+    --fixed-key=000102030405060708090a0b0c0d0e0f \
+    --plaintext-file=pt.hex \
+    config/example_collection_plot.json OUTDIR
+```
+
+You can also set `fixed_key` / `fixed_plaintext` to `true` in the config's
+`firmware` section to fix a value that is randomized once. When a value is
+fixed, a single entry is written to `pt_`/`key_` and sent to the device once.
+
+## SNR comparison (`sc-snr`)
+
+`sc-snr` computes per-sample SNR (Hamming-weight partitioned on the first S-box
+output) and known-key correlation, and can overlay two datasets (e.g. CW-off vs
+CW-on). A waveform-SNR mode (mean²/variance) is meant for fixed key + fixed
+plaintext captures.
+
+```
+sc-snr --data-path TRACES/ --all-bytes
+sc-snr --data-path baseline/ --data-path2 cw_on/ --label1 "No CW" --label2 "CW On"
+sc-snr --data-path fixed/ --waveform
+```
+
+Run `sc-snr --help` for the full option list.
+
+## Plotting traces (`plot_trace.py`)
+
+`plot_trace.py` overlays the magnitude of one or more `avg_*.npy` traces:
+
+```
+python3 plot_trace.py OUTDIR/avg__0.npy OUTDIR/avg__1.npy
+```
+
+## Automation (`sc-automate`)
+
+`sc-automate` sweeps TX power levels, collects with `sc-experiment`, and runs an
+attack grid with **this port's own attacks** — `cra` by default, or
+`tra_attack` with `--algo=tra --template-dir=…`. (The old fork's `pcc`/`pdf`
+profile attacks do not exist here.) `automation_compare` runs `cra` and, when a
+template is supplied, `tra_attack` over the same traces for comparison.
+
+```
+sc-automate --device=/dev/ttyACM0 --radio=USRP_mini --power-levels=3 --config-file=config/collect.json
+```
+
+The TX power control, the `sudo` prefix and the sysfs USB-reset recovery are
+**Linux + root only**; elsewhere they are skipped with a warning (run the
+collect/attack steps with elevated privileges manually). Run `sc-automate --help`
+for options.
+
 ## Firmware
 
 The target firmware (nRF52832) is unchanged; see the `../firmware` directory.
