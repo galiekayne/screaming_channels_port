@@ -68,7 +68,11 @@ FirmwareConfig = collections.namedtuple(
         "mask_mode",
         # The sleep time between individual encryptions in slow mode collections
         "slow_mode_sleep_time",
-    ])
+        # True to use a fixed plaintext or False to vary it for each point.
+        "fixed_plaintext",
+    ],
+    # Backward-compatible default so configs without the key still parse.
+    defaults=(False,))
 
 
 # The config file's "collection" section.
@@ -230,6 +234,37 @@ def _plot_outfile():
     plt.show()
 
 
+def resolve_fixed_value(hex_opt, file_opt):
+    """
+    Resolve a fixed 16-byte value (key or plaintext) from CLI options.
+
+    Precedence: a file (``file_opt``, containing 32 hex chars) wins over an
+    inline hex string (``hex_opt``); if neither is given, returns None (meaning
+    "not fixed by the user"). Raises click.UsageError on malformed input so the
+    caller never sends a silently-wrong value to the device.
+    """
+    if file_opt is not None:
+        with open(file_opt) as f:
+            text = f.read().strip()
+        source = "file %s" % file_opt
+    elif hex_opt is not None:
+        text = hex_opt.strip()
+        source = "value"
+    else:
+        return None
+
+    try:
+        value = bytes.fromhex(text)
+    except ValueError:
+        raise click.UsageError(
+            "Fixed %s is not valid hex: %r" % (source, text))
+    if len(value) != 16:
+        raise click.UsageError(
+            "Fixed %s must be 16 bytes (32 hex chars), got %d bytes."
+            % (source, len(value)))
+    return value
+
+
 def _encode_for_device(data):
     """
     Encode the given bytes in our special format (space-separated decimals).
@@ -285,7 +320,16 @@ def _send_plaintext(ser, plaintext):
               help="File to write the average to (i.e. the template candidate).")
 @click.option("--plot/--no-plot", default=False, show_default=True,
               help="Plot the results of trace collection.")
-def collect(config, target_path, name, average_out, plot):
+@click.option("--fixed-key", default=None,
+              help="Fixed AES key as 32 hex chars; implies a fixed key.")
+@click.option("--key-file", default=None, type=click.Path(),
+              help="File holding the fixed AES key as 32 hex chars (wins over --fixed-key).")
+@click.option("--fixed-plaintext", default=None,
+              help="Fixed plaintext as 32 hex chars; implies a fixed plaintext.")
+@click.option("--plaintext-file", default=None, type=click.Path(),
+              help="File holding the fixed plaintext as 32 hex chars (wins over --fixed-plaintext).")
+def collect(config, target_path, name, average_out, plot,
+            fixed_key, key_file, fixed_plaintext, plaintext_file):
     """
     Collect traces for an attack.
 
@@ -297,6 +341,7 @@ def collect(config, target_path, name, average_out, plot):
     cfg_dict = json.load(config)
     cfg_dict["firmware"].setdefault(u'mask_mode', 0)
     cfg_dict["firmware"].setdefault(u'slow_mode_sleep_time', 0.001)
+    cfg_dict["firmware"].setdefault(u'fixed_plaintext', False)
     cfg_dict["collection"].setdefault(u'traces_per_point_multiplier', 1.2)
 
     collection_config = CollectionConfig(**cfg_dict["collection"])
@@ -331,15 +376,28 @@ def collect(config, target_path, name, average_out, plot):
     # number of points
     num_points = int(collection_config.num_points)
 
-    # Generate the plaintexts
-    plaintexts = [os.urandom(16) for _trace in range(num_points)]
+    # Resolve user-supplied fixed values (file > hex > not supplied). Supplying
+    # a value makes it fixed regardless of the config flag; the config flag
+    # alone means "fixed, with a value randomized once".
+    user_plaintext = resolve_fixed_value(fixed_plaintext, plaintext_file)
+    user_key = resolve_fixed_value(fixed_key, key_file)
+    plaintext_is_fixed = user_plaintext is not None or firmware_config.fixed_plaintext
+    key_is_fixed = user_key is not None or firmware_config.fixed_key
+
+    # Generate the plaintexts (a single entry when fixed).
+    if plaintext_is_fixed:
+        plaintexts = [user_plaintext if user_plaintext is not None else os.urandom(16)]
+    else:
+        plaintexts = [os.urandom(16) for _trace in range(num_points)]
     with open(path.join(target_path, 'pt_%s.txt' % name), 'w') as f:
         f.write('\n'.join(binascii.hexlify(p).decode() for p in plaintexts))
 
-    # Generate the key(s)
+    # Generate the key(s) (a single entry when fixed).
     if firmware_mode.have_keys:
-        keys = [os.urandom(16)
-                for _key in range(1 if firmware_config.fixed_key else num_points)]
+        if key_is_fixed:
+            keys = [user_key if user_key is not None else os.urandom(16)]
+        else:
+            keys = [os.urandom(16) for _key in range(num_points)]
         with open(path.join(target_path, 'key_%s.txt' % name), 'w') as f:
             f.write('\n'.join(binascii.hexlify(k).decode() for k in keys))
 
@@ -371,7 +429,7 @@ def collect(config, target_path, name, average_out, plot):
             ser.write(b'n%d\r\n' % num_traces_per_point)
             print(ser.readline())
 
-        if firmware_mode.have_keys and firmware_config.fixed_key:
+        if firmware_mode.have_keys and key_is_fixed:
             # The key never changes, so we can just set it once and for all.
             _send_key(ser, keys[0])
 
@@ -385,7 +443,7 @@ def collect(config, target_path, name, average_out, plot):
                              collection_config.sampling_rate)
         with click.progressbar(plaintexts) as bar:
             for index, plaintext in enumerate(bar):
-                if firmware_mode.have_keys and not firmware_config.fixed_key:
+                if firmware_mode.have_keys and not key_is_fixed:
                     _send_key(ser, keys[index])
 
                 _send_plaintext(ser, plaintext)
