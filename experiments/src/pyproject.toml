@@ -32,6 +32,7 @@ dev = ["pytest"]
 [project.scripts]
 sc-experiment = "screamingchannels.reproduce:cli"
 sc-attack = "screamingchannels.attack:cli"
+sc-snr = "screamingchannels.snr_compare:main"
 
 [tool.setuptools.packages.find]
 include = ["screamingchannels*"]
