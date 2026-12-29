@@ -1,5 +1,7 @@
-#!/usr/bin/python2
-# The collection script has to use Python 2 for GNUradio, so keep using it here.
+#!/usr/bin/env python3
+"""
+Profiled and non-profiled attacks on screaming-channel traces (sc-attack).
+"""
 
 import click
 import numpy as np
@@ -18,18 +20,13 @@ plt.rc('legend', fontsize=SMALL_SIZE)    # legend fontsize
 plt.rc('figure', titlesize=BIGGER_SIZE)  # fontsize of the figure title
 
 import os
+import sys
 from os import path
-from scipy.stats import multivariate_normal, linregress, norm, pearsonr, entropy
-from scipy.stats import ttest_ind, f
-from scipy import signal
+from scipy.stats import beta, multivariate_normal, pearsonr, ttest_ind
 import pickle
-import itertools
-import binascii
 import math
-import statsmodels.api as sm
-from sklearn.feature_selection import mutual_info_classif
 
-from load import generic_load
+from .load import generic_load
 
 
 # Configuration that applies to all attacks; set by the script entry point (cli()).
@@ -76,7 +73,7 @@ PROFILE_MEAN_TRACE = None
 LOG_PROBA = None
 
 @click.group()
-@click.option("--data-path", type=click.Path(exists=True, file_okay=False),
+@click.option("--data-path", required=True, type=click.Path(exists=True, file_okay=False),
               help="Directory where the traces are stored.")
 @click.option("--name", default="",
               help="Identifier of the experiment (obsolete; only for compatibility).")
@@ -127,13 +124,16 @@ def cli(data_path, num_traces, start_point, end_point, plot, save_images, wait, 
     BIT_BOUND_END = bit_bound_end
     KEYFILE = path.join(data_path, 'key_%s.txt' % name)
     DATAPATH = data_path
-    
+
     FIXED_KEY, PLAINTEXTS, KEYS, TRACES = generic_load(data_path, name, num_traces,
             start_point, end_point, average, norm, norm2, mimo)
-    
-    CIPHERTEXTS = map(aes, PLAINTEXTS, KEYS)
 
-    variable_func = None
+    if len(TRACES) == 0:
+        raise click.ClickException(
+            "No usable trace in %s: they are all empty." % data_path)
+
+    CIPHERTEXTS = list(map(aes, PLAINTEXTS, KEYS))
+
     PLAINTEXTS = np.asarray(PLAINTEXTS)
     KEYS = np.asarray(KEYS)
     CIPHERTEXTS = np.asarray(CIPHERTEXTS)
@@ -144,7 +144,7 @@ def cov(x, y):
     # Find the covariance between two 1D lists (x and y).
     # Note that var(x) = cov(x, x)
     return np.cov(x, y)[0][1]
- 
+
 hw = [bin(n).count("1") for n in range(256)]
 
 sbox=(
@@ -169,28 +169,28 @@ def intermediate(pt, keyguess):
     return sbox[pt ^ keyguess]
 
 def print_result(bestguess,knownkey,pge):
-    print "Best Key Guess: ",
-    for b in bestguess: print " %02x "%b,
-    print ""
-    
-    print "Known Key:      ",
-    for b in knownkey: print " %02x "%b,
-    print ""
-    
-    print "PGE:            ",
-    for b in pge: print "%03d "%b,
-    print ""
+    print("Best Key Guess: ", end=' ')
+    for b in bestguess: print(" %02x "%b, end=' ')
+    print("")
 
-    print "SUCCESS:        ",
+    print("Known Key:      ", end=' ')
+    for b in knownkey: print(" %02x "%b, end=' ')
+    print("")
+
+    print("PGE:            ", end=' ')
+    for b in pge: print("%03d "%b, end=' ')
+    print("")
+
+    print("SUCCESS:        ", end=' ')
     tot = 0
     for g,r in zip(bestguess,knownkey):
         if(g==r):
-            print "  1 ",
+            print("  1 ", end=' ')
             tot += 1
         else:
-            print "  0 ",
-    print ""
-    print "NUMBER OF CORRECT BYTES: %d"%tot
+            print("  0 ", end=' ')
+    print("")
+    print("NUMBER OF CORRECT BYTES: %d"%tot)
 
 ### CHES20 UTILS ###
 
@@ -199,6 +199,7 @@ def compute_variables(variable):
     global VARIABLES, CLASSES, VARIABLE_FUNC, FIXED_PLAINTEXT
     VARIABLES = np.zeros((NUM_KEY_BYTES, len(TRACES)), dtype=int)
     FIXED_PLAINTEXT = False
+    VARIABLE_FUNC = None
     if variable == "hw_sbox_out":
         CLASSES = range(0, 9)
         VARIABLE_FUNC = lambda p, k : hw[sbox[p ^ k]]
@@ -249,7 +250,7 @@ def compute_variables(variable):
             VARIABLES[bnum] = [hw[c] for c in CIPHERTEXTS[:,bnum]]
     else:
         for bnum in range(NUM_KEY_BYTES):
-            VARIABLES[bnum] = map(VARIABLE_FUNC, PLAINTEXTS[:, bnum], KEYS[:, bnum])
+            VARIABLES[bnum] = list(map(VARIABLE_FUNC, PLAINTEXTS[:, bnum], KEYS[:, bnum]))
 
 # Classify the traces according to the leak variable
 def classify():
@@ -271,7 +272,7 @@ def estimate():
     MEANS = np.zeros((NUM_KEY_BYTES, len(CLASSES), len(TRACES[0])))
     VARS = np.zeros((NUM_KEY_BYTES, len(CLASSES), len(TRACES[0])))
     STDS = np.zeros((NUM_KEY_BYTES, len(CLASSES), len(TRACES[0])))
-    
+
     for bnum in range(NUM_KEY_BYTES):
         for cla in CLASSES:
             MEANS[bnum][cla] = np.average(SETS[bnum][cla], axis=0)
@@ -293,10 +294,10 @@ def estimate_ttest():
     for bnum in range(NUM_KEY_BYTES):
         TTESTS[bnum], PTTESTS[bnum] = ttest_ind(SETS[bnum][1],
                 SETS[bnum][0], axis=0, equal_var=False)
-    
+
     tmax = np.max(np.absolute(TTESTS[0]))
     p = PTTESTS[0][np.argmax(np.absolute(TTESTS[0]))]
-    print "tmax", tmax, "p", p, "p < 0.00001", p < 0.00001
+    print("tmax", tmax, "p", p, "p < 0.00001", p < 0.00001)
 
 # Split a set of traces into a k-folds, 1 for test and k-1 for profiling
 # fold indicates which of the k-folds is the test set
@@ -304,12 +305,11 @@ def split(fold, k_fold):
     global TRACES_TEST, TRACES_PROFILE
     global VARIABLES_TEST, VARIABLES_PROFILE
     Ntraces = len(TRACES)
-    Ntest = Ntraces / k_fold
-    Nprofiling = Ntraces - Ntest
- 
-    test_range = [i for i in range(0,Ntraces) if i >= fold*Ntest 
+    Ntest = Ntraces // k_fold
+
+    test_range = [i for i in range(0,Ntraces) if i >= fold*Ntest
             and i < fold*Ntest + Ntest]
-    profiling_range = [i for i in range(0,Ntraces) if i < fold*Ntest 
+    profiling_range = [i for i in range(0,Ntraces) if i < fold*Ntest
             or i >= fold*Ntest + Ntest]
 
     TRACES_TEST = TRACES[test_range]
@@ -342,15 +342,26 @@ def estimate_test():
         for i, trace in enumerate(TRACES_TEST):
             MEANS_TEST[bnum][i] = MEANS_PROFILE[bnum][VARIABLES_TEST[bnum][i]]
 
+# Pearson correlation (and two-sided p-value) between matching columns of x and
+# y. Same result as calling scipy's pearsonr on every column, but much faster.
+def pearson_columns(x, y):
+    x = x - np.mean(x, axis=0)
+    y = y - np.mean(y, axis=0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r = np.sum(x * y, axis=0) / np.sqrt(
+                np.sum(x * x, axis=0) * np.sum(y * y, axis=0))
+    r = np.clip(r, -1, 1)
+    ab = len(x) / 2 - 1
+    p = 2 * beta(ab, ab, loc=-1, scale=2).sf(np.abs(r))
+    return r, p
+
 # Estimate the Pearson Correlation Coefficient between the test traces and the
 # values predicted by the profile (and also compute the p-value)
 def estimate_rf_pf(fold):
     global RF, PF
     for bnum in range(NUM_KEY_BYTES):
-        for i in range(len(TRACES[0])):
-            r,p = pearsonr(TRACES_TEST[:, i], MEANS_TEST[bnum][:, i])
-            RF[bnum][fold][i] = r
-            PF[bnum][fold][i] = p
+        RF[bnum][fold], PF[bnum][fold] = pearson_columns(TRACES_TEST,
+                MEANS_TEST[bnum])
 
 # Average the results from k different choices of the test set among the k-folds
 def average_folds():
@@ -363,7 +374,7 @@ def compute_rzs():
     global RZS
     RZS = 0.5*np.log((1+RS)/(1-RS))
     RZS = RZS * math.sqrt(len(TRACES)-3)
- 
+
 # Estimate the k-fold r-test
 def estimate_r(k_fold):
     global RS, RZS, PS
@@ -386,7 +397,7 @@ def estimate_r(k_fold):
 def soad():
     global SOADS
     SOADS = np.zeros((NUM_KEY_BYTES, len(TRACES[0])))
-    for bnum in range(NUM_KEY_BYTES):    
+    for bnum in range(NUM_KEY_BYTES):
         for i in CLASSES:
             for j in range(i):
                 SOADS[bnum] += np.abs(MEANS[bnum][i] - MEANS[bnum][j])
@@ -399,10 +410,10 @@ def estimate_corr():
     CORRS = np.zeros((NUM_KEY_BYTES, len(TRACES[0])))
     PS = np.zeros((NUM_KEY_BYTES, len(TRACES[0])))
     for bnum in range(NUM_KEY_BYTES):
-        for i in range(len(TRACES[0])):
-            CORRS[bnum,i], PS[bnum,i] = pearsonr(TRACES[:, i], VARIABLES[bnum])
-        print "byte", bnum, "min: ", np.min(CORRS[bnum]),-np.log10(PS[bnum][np.argmin(CORRS[bnum])])
-        print "byte", bnum, "max: ", np.max(CORRS[bnum]),-np.log10(PS[bnum][np.argmax(CORRS[bnum])])
+        CORRS[bnum], PS[bnum] = pearson_columns(TRACES,
+                VARIABLES[bnum][:, np.newaxis])
+        print("byte", bnum, "min: ", np.min(CORRS[bnum]),-np.log10(PS[bnum][np.argmin(CORRS[bnum])]))
+        print("byte", bnum, "max: ", np.max(CORRS[bnum]),-np.log10(PS[bnum][np.argmax(CORRS[bnum])]))
 
 # Given one among r, t, snr, soad, find the Points of Interest by finding the
 # peaks
@@ -410,7 +421,7 @@ def find_pois(pois_algo, k_fold, num_pois, poi_spacing, template_dir='.'):
     global POIS
     global SNRS, SOADS
     global RZS, RS
-    
+
     RZS = np.zeros((NUM_KEY_BYTES, len(TRACES[0])))
     RS = np.zeros((NUM_KEY_BYTES, len(TRACES[0])))
     POIS = np.zeros((NUM_KEY_BYTES, num_pois), dtype=int)
@@ -455,14 +466,14 @@ def find_pois(pois_algo, k_fold, num_pois, poi_spacing, template_dir='.'):
         for i in range(num_pois):
             poi = np.argmax(temp)
             POIS[bnum][i] = poi
-            
+
             pmin = max(0, poi - poi_spacing)
             pmax = min(poi + poi_spacing, len(temp))
             for j in range(pmin, pmax):
                 temp[j] = 0
-    
+
     if PLOT or SAVE_IMAGES:
-        plt.subplots_adjust(hspace = 1) 
+        plt.subplots_adjust(hspace = 1)
 
         plt.subplot(num_plots, 1, 1)
         #plt.title("average trace (%s, %d traces)"%(DATAPATH,len(TRACES)))
@@ -470,7 +481,7 @@ def find_pois(pois_algo, k_fold, num_pois, poi_spacing, template_dir='.'):
         plt.xlabel("samples")
         plt.ylabel("normalized\namplitude")
         plt.plot(np.average(TRACES, axis=0))
-        
+
         plt.subplot(num_plots, 1, 2)
         #plt.title(title)
         plt.xlabel("samples")
@@ -490,7 +501,7 @@ def find_pois(pois_algo, k_fold, num_pois, poi_spacing, template_dir='.'):
             plt.axhline(y=5, label="5", color='green')
             plt.axhline(y=-5, label="-5", color='green')
             plt.legend(loc='upper right')
- 
+
             plt.subplot(num_plots, 1, 4)
             plt.title("%d-folded ro-test: p computed with PCC"%k_fold)
             plt.xlabel("samples")
@@ -500,7 +511,7 @@ def find_pois(pois_algo, k_fold, num_pois, poi_spacing, template_dir='.'):
             plt.axhline(y=-np.log10(0.05), label="0.05", color='orange')
             plt.axhline(y=-np.log10(0.01), label="0.01", color='green')
             plt.legend(loc='upper right')
-        
+
         elif pois_algo == "t":
             plt.subplot(num_plots, 1, 3)
             plt.title("p")
@@ -511,7 +522,7 @@ def find_pois(pois_algo, k_fold, num_pois, poi_spacing, template_dir='.'):
             plt.axhline(y=-np.log10(0.05), label="0.05", color='orange')
             plt.axhline(y=-np.log10(0.01), label="0.01", color='green')
             plt.legend(loc='upper right')
-        
+
         elif pois_algo == "corr":
             plt.subplot(num_plots, 1, 3)
             plt.title("p")
@@ -522,20 +533,21 @@ def find_pois(pois_algo, k_fold, num_pois, poi_spacing, template_dir='.'):
             plt.axhline(y=-np.log10(0.05), label="0.05", color='orange')
             plt.axhline(y=-np.log10(0.01), label="0.01", color='green')
             plt.legend(loc='upper right')
- 
+
         plt.legend()
-        if PLOT:
-            plt.show()
+        # Save first: once shown, the figure is gone.
         if SAVE_IMAGES:
             plt.savefig(os.path.join(template_dir,'pois.pdf'))
-            plt.close()
+        if PLOT:
+            plt.show()
+        plt.close()
 
 # Once the POIs are known, we can drop all the other points of the traces
 # Optionally, instead of taking the peak only, we can take the average of a
 # small window areound the peak
 def reduce_traces(num_pois, window=0):
     global TRACES_REDUCED
-    
+
     TRACES_REDUCED = np.zeros((NUM_KEY_BYTES, len(TRACES), num_pois))
     for bnum in range(NUM_KEY_BYTES):
         for i, trace in enumerate(TRACES):
@@ -543,7 +555,7 @@ def reduce_traces(num_pois, window=0):
             # find a good reference for the average
             for poi in range(num_pois):
                 start = POIS[bnum][poi]-window
-                end = POIS[bnum][poi]+window+1   
+                end = POIS[bnum][poi]+window+1
                 TRACES_REDUCED[bnum][i][poi] = np.average(trace[start:end])
 
 # Estimate means, std, and covariance for each possible class
@@ -559,6 +571,10 @@ def build_profile(variable, template_dir='.'):
 
     for bnum in range(NUM_KEY_BYTES):
         for cla in CLASSES:
+            if len(SETS[bnum][cla]) == 0:
+                raise click.ClickException(
+                    "No trace has %s = %d for key byte %d. Use more traces to "
+                    "build this profile." % (variable, cla, bnum))
             for i in range(num_pois):
                 PROFILE_MEANS[bnum][cla][i] = MEANS[bnum][cla][POIS[bnum][i]]
                 PROFILE_STDS[bnum][cla][i] = STDS[bnum][cla][POIS[bnum][i]]
@@ -566,7 +582,7 @@ def build_profile(variable, template_dir='.'):
                     PROFILE_COVS[bnum][cla][i][j] = cov(
                             SETS[bnum][cla][:, POIS[bnum][i]],
                             SETS[bnum][cla][:, POIS[bnum][j]])
-  
+
     if PLOT or SAVE_IMAGES:
         for i in range(num_pois):
             for spine in plt.gca().spines.values():
@@ -577,7 +593,7 @@ def build_profile(variable, template_dir='.'):
             plt.title("Profile")
             plt.xlabel(variable)
             plt.ylabel("normalized amplitude")
- 
+
             #for bnum in range(0,NUM_KEY_BYTES):
             #    for cla in range(0,256):
             #        plt.errorbar(cla, PROFILE_MEANS[bnum][hw[cla], i],
@@ -592,12 +608,12 @@ def build_profile(variable, template_dir='.'):
                              fmt='--o',
                              label="subkey %d"%bnum)
             plt.legend(loc='upper right')
-            if PLOT:
-                plt.show()
             if SAVE_IMAGES:
                 plt.savefig(os.path.join(template_dir,'profile_poi_%d.pdf'%i),
                         bbox_inches='tight')
-                plt.close()
+            if PLOT:
+                plt.show()
+            plt.close()
 
 # Find the best (linear) combination of the bits of the leak variable that fits
 # the measured traces, compare it with the profile estimated for each possible
@@ -619,11 +635,10 @@ def fit(lr_type, variable):
     PROFILE_BETAS = np.zeros((NUM_KEY_BYTES, num_betas, num_pois))
     for bnum in range(NUM_KEY_BYTES):
         models = list(map(leak_func, VARIABLES[bnum]))
-        models = sm.add_constant(models, prepend=False)
-        for i in range(num_pois):
-            measures = TRACES[:, POIS[bnum][i]]
-            params = sm.OLS(measures, models).fit().params
-            PROFILE_BETAS[bnum][:, i] = params
+        # Ordinary least squares, the last column is the constant.
+        models = np.column_stack((models, np.ones(len(models))))
+        PROFILE_BETAS[bnum] = np.linalg.pinv(models).dot(
+                TRACES[:, POIS[bnum]])
 
     if PLOT:
         for i in range(num_pois):
@@ -641,7 +656,7 @@ def fit(lr_type, variable):
 
     for bnum in range(NUM_KEY_BYTES):
         models = list(map(leak_func, CLASSES))
-        models = sm.add_constant(models, prepend=False)
+        models = np.column_stack((models, np.ones(len(models))))
         for cla in CLASSES:
             for i in range(num_pois):
                 betas = PROFILE_BETAS[bnum][:, i]
@@ -651,7 +666,7 @@ def fit(lr_type, variable):
         for i in range(num_pois):
             plt.xlabel(variable)
             plt.ylabel("normalized amplitude")
- 
+
             for bnum in range(0,NUM_KEY_BYTES):
                 plt.errorbar(CLASSES,
                              PROFILE_MEANS_FIT[bnum][:, i],
@@ -659,7 +674,7 @@ def fit(lr_type, variable):
                              label="subkey %d"%bnum)
             plt.legend(loc='upper right')
             plt.show()
- 
+
             plt.xlabel(variable)
             plt.ylabel("normalized amplitude")
             plt.title("profile vs. fit")
@@ -676,17 +691,16 @@ def fit(lr_type, variable):
             plt.legend(loc='upper right')
             plt.show()
 
-    print ""
-    print "Correlation between fit and profile"
+    print("")
+    print("Correlation between fit and profile")
     for bnum in range(NUM_KEY_BYTES):
          #print np.corrcoef(PROFILE_MEANS[bnum][:, 0],
          #       PROFILE_MEANS_FIT[bnum][:, 0])[0, 1]
          r,p = pearsonr(PROFILE_MEANS[bnum][:, 0], PROFILE_MEANS_FIT[bnum][:, 0])
-         print r, -10*np.log10(p)
+         print(r, -10*np.log10(p))
 
     PROFILE_MEANS = PROFILE_MEANS_FIT
-    PROFILE_COVS = None
-    
+
 # Store useful information about the profile, to be used for comparing profiles,
 # or for profiled correlation and template attacks
 def save_profile(template_dir):
@@ -703,107 +717,106 @@ def save_profile(template_dir):
 def load_profile(template_dir):
     global PROFILE_MEANS, PROFILE_COVS, POIS, PROFILE_MEAN_TRACE
     global PROFILE_RS, PROFILE_RZS, PROFILE_STDS
-    POIS = np.load(path.join(template_dir, "POIS.npy"), POIS)
-    PROFILE_RS = np.load(path.join(template_dir, "PROFILE_RS.npy"),
-            PROFILE_RS)
-    PROFILE_RZS = np.load(path.join(template_dir, "PROFILE_RZS.npy"),
-            PROFILE_RZS)
-    PROFILE_MEANS = np.load(path.join(template_dir, "PROFILE_MEANS.npy"),
-            PROFILE_MEANS)
-    PROFILE_COVS = np.load(path.join(template_dir, "PROFILE_COVS.npy"),
-            PROFILE_COVS)
-    PROFILE_STDS = np.load(path.join(template_dir, "PROFILE_STDS.npy"),
-            PROFILE_STDS)
-    PROFILE_MEAN_TRACE = np.load(path.join(template_dir,
-        "PROFILE_MEAN_TRACE.npy"), PROFILE_MEAN_TRACE)
+    def load(name):
+        return np.load(path.join(template_dir, name))
+
+    if not path.isfile(path.join(template_dir, "POIS.npy")):
+        raise click.ClickException(
+            "No profile in %s. Create one with 'sc-attack ... profile'."
+            % template_dir)
+    POIS = load("POIS.npy")
+    PROFILE_RS = load("PROFILE_RS.npy")
+    PROFILE_RZS = load("PROFILE_RZS.npy")
+    PROFILE_MEANS = load("PROFILE_MEANS.npy")
+    PROFILE_STDS = load("PROFILE_STDS.npy")
+    PROFILE_MEAN_TRACE = load("PROFILE_MEAN_TRACE.npy")
+    PROFILE_COVS = load("PROFILE_COVS.npy")
+
+# The class of the leak variable for each combination of known byte (p) and
+# guessed byte (k), as CLASS_TABLE[p][k]
+def class_table():
+    return np.array([[VARIABLE_FUNC(p, k) for k in range(256)]
+        for p in range(256)])
+
+# For each class, log-likelihood of all the observations. Impossible
+# observations (probability 0) count as 0, i.e., they are ignored.
+def log_likelihood(means, covs, observations):
+    logs = np.zeros((len(means), len(observations)))
+    for cla in range(len(means)):
+        pdf = np.atleast_1d(
+                multivariate_normal(means[cla], covs[cla]).pdf(observations))
+        possible = pdf != 0
+        logs[cla, possible] = np.log(pdf[possible])
+    return logs
 
 # Run a template attack or a profiled correlation attack
 def run_attack(attack_algo, average_bytes, num_pois, pooled_cov, variable):
     # global PROFILE_MEANS, PROFILE_COVS, POIS
     global LOG_PROBA
- 
+
     LOG_PROBA = [[0 for r in range(256)] for bnum in range(NUM_KEY_BYTES)]
 
     scores = []
     bestguess = [0]*16
     pge = [256]*16
-    
-    print ""
 
-    ranking_type = "pearson"
+    print("")
+
+    table = class_table()
+
     if attack_algo == "pdf":
 
         if num_pois > len(PROFILE_COVS[0][0][0]):
-            print "Error, there are only %d pois available"%len(PROFILE_COVS[0][0][0])
+            raise click.ClickException(
+                "There are only %d pois available"%len(PROFILE_COVS[0][0][0]))
 
         for bnum in range(0, NUM_KEY_BYTES):
+            covs = PROFILE_COVS[bnum][:,0:num_pois,0:num_pois]
             if pooled_cov:
-                covs = np.average(PROFILE_COVS[bnum,:,0:num_pois,0:num_pois], axis = 0)
-            else:
-                covs = PROFILE_COVS[bnum][:,0:num_pois,0:num_pois]
+                covs = [np.average(covs, axis=0)] * len(covs)
 
-            print "Subkey %2d"%bnum
+            print("Subkey %2d"%bnum)
+            logs = log_likelihood(PROFILE_MEANS[bnum][:,0:num_pois], covs,
+                    TRACES_REDUCED[bnum][:,0:num_pois])
+
             # Running total of log P_k
             P_k = np.zeros(256)
-            for j, trace in enumerate(TRACES):
-                P_k_tmp = np.zeros(256)
-                # Test each key
-                for k in range(256):
-                    # Find p_{k,j}
-                    if FIXED_PLAINTEXT:
-                        cla = VARIABLE_FUNC(k, 0)
-                    else:
-                        cla = VARIABLE_FUNC(PLAINTEXTS[j][bnum], k)
-                    if pooled_cov:
-                        cov = covs
-                    else:
-                        cov = covs[cla]
-                    
-                    rv = multivariate_normal(PROFILE_MEANS[bnum][cla][0:num_pois], cov)
-                    p_kj = rv.pdf(TRACES_REDUCED[bnum][j][0:num_pois])
-
-                    # Add it to running total
-                    x = np.log(p_kj)
-                    if x == -np.inf:
-                        # print "inf"
-                        continue
-                    P_k_tmp[k] += x
-                
-                P_k += P_k_tmp
+            for j in range(len(TRACES)):
+                # Find p_{k,j} for each key k and add it to running total
+                if FIXED_PLAINTEXT:
+                    P_k += logs[table[:, 0], j]
+                else:
+                    P_k += logs[table[PLAINTEXTS[j][bnum]], j]
 
                 if j % 100 == 0:
-                    print j, "pge ", list(P_k.argsort()[::-1]).index(KEYS[0][bnum])
+                    print(j, "pge ", list(P_k.argsort()[::-1]).index(KEYS[0][bnum]))
             LOG_PROBA[bnum] = P_k
             bestguess[bnum] = P_k.argsort()[-1]
             if FIXED_PLAINTEXT:
                 pge[bnum] = list(P_k.argsort()[::-1]).index(PLAINTEXTS[0][bnum])
             else:
                 pge[bnum] = list(P_k.argsort()[::-1]).index(KEYS[0][bnum])
-            print "PGE ", pge[bnum]
+            print("PGE ", pge[bnum])
             scores.append(P_k)
-    
+
     elif attack_algo == "pcc":
-       
+
         assert len(POIS[0]) >= num_pois, "Requested number of POIs (%d) higher than available (%d)"%(num_pois, len(POIS[0]))
 
         if average_bytes:
             PROFILE_MEANS_AVG = np.average(PROFILE_MEANS, axis=0)
         for bnum in range(0, NUM_KEY_BYTES):
-            cpaoutput = [0]*256
             maxcpa = [0]*256
-            print "Subkey %2d"%bnum
+            print("Subkey %2d"%bnum)
             for kguess in range(256):
-                
-                clas = [VARIABLE_FUNC(PLAINTEXTS[j][bnum], kguess) for j in
-                        range(len(TRACES))]
+
+                clas = table[PLAINTEXTS[:, bnum], kguess]
                 if average_bytes:
-                    leaks = np.asarray([PROFILE_MEANS_AVG[clas[j]] for j in
-                        range(len(TRACES))])
+                    leaks = PROFILE_MEANS_AVG[clas]
                 else:
-                    leaks = np.asarray([PROFILE_MEANS[bnum][clas[j]] for j in
-                        range(len(TRACES))])
-                
-                # Combine POIs as proposed in 
+                    leaks = PROFILE_MEANS[bnum][clas]
+
+                # Combine POIs as proposed in
                 # https://pastel.archives-ouvertes.fr/pastel-00850528/document
                 maxcpa[kguess] = 1
                 for i in range(num_pois):
@@ -811,17 +824,17 @@ def run_attack(attack_algo, average_bytes, num_pois, pooled_cov, variable):
                     maxcpa[kguess] *= r
 
                 LOG_PROBA[bnum][kguess] = r
-    
+
             bestguess[bnum] = np.argmax(maxcpa)
-    
+
             cparefs = np.argsort(maxcpa)[::-1]
-    
+
             #Find PGE
             pge[bnum] = list(cparefs).index(KEYS[0][bnum])
 
     else:
-        raise Exception("Attack type not supported: %s"%attack_type)
- 
+        raise Exception("Attack type not supported: %s"%attack_algo)
+
     if FIXED_PLAINTEXT:
         known = PLAINTEXTS[0]
     else:
@@ -833,51 +846,42 @@ def run_attack(attack_algo, average_bytes, num_pois, pooled_cov, variable):
 # Wrapper to compute AES
 def aes(pt, key):
     from Crypto.Cipher import AES
-    
-    _pt = ''.join([chr(c) for c in pt])
-    _key = ''.join([chr(c) for c in key])
-    
-    cipher = AES.new(_key, AES.MODE_ECB)
-    _ct = cipher.encrypt(_pt)
-    
-    ct = [ord(c) for c in _ct]
 
-    return ct
+    # Go through int: bytes() of a numpy array gives its memory, not its values.
+    cipher = AES.new(bytes(int(k) for k in key), AES.MODE_ECB)
+    return list(cipher.encrypt(bytes(int(p) for p in pt)))
 
 # Wrapper to call the Histogram Enumeration Library for key-enumeration
 def bruteforce(bit_bound_end):
-    print ""
-    print "Starting key enumeration using HEL"
+    print("")
+    print("Starting key enumeration using HEL")
     import ctypes
-    from Crypto.Cipher import AES
- 
-    from python_hel import hel
-   
-    pt1 = np.array(PLAINTEXTS[0], dtype=ctypes.c_ubyte)
-    pt2 = np.array(PLAINTEXTS[1], dtype=ctypes.c_ubyte)
- 
-    print "Assuming that we know two plaintext/ciphertext pairs"
-    _key = ''.join([chr(c) for c in KEYS[0]])
-    _pt1 = ''.join([chr(c) for c in pt1])
-    _pt2 = ''.join([chr(c) for c in pt2])
- 
-    cipher = AES.new(_key, AES.MODE_ECB)
- 
-    _ct1 = cipher.encrypt(_pt1)
-    _ct2 = cipher.encrypt(_pt2)
-    
-    ct1 = [ord(c) for c in _ct1]
-    ct1 = np.array(ct1, dtype=ctypes.c_ubyte)
-    ct2 = [ord(c) for c in _ct2]
-    ct2 = np.array(ct2, dtype=ctypes.c_ubyte)
+
+    # HEL is a native library that has to be built separately. Do not lose the
+    # results of a long attack because it is missing.
+    try:
+        from python_hel import hel
+    except (ImportError, OSError) as e:
+        print("WARNING: key enumeration skipped, HEL is not available (%s)" % e)
+        return False
+
+    print("Assuming that we know two plaintext/ciphertext pairs")
+    if len(PLAINTEXTS) < 2:
+        print("WARNING: key enumeration skipped, only one trace available")
+        return False
+    pt1, pt2 = [np.array(PLAINTEXTS[i], dtype=ctypes.c_ubyte) for i in (0, 1)]
+    ct1, ct2 = [np.array(aes(PLAINTEXTS[i], KEYS[0]), dtype=ctypes.c_ubyte)
+            for i in (0, 1)]
 
     merge = 2
     bins = 512
     bit_bound_start = 0
-    #bit_bound_end = 30
 
+    # HEL writes directly to the C stdout, keep the output in order.
+    sys.stdout.flush()
     found = hel.bruteforce(LOG_PROBA, pt1, pt2, ct1, ct2, merge,
         bins, bit_bound_start, bit_bound_end)
+    return bool(np.any(found))
 
 
 ### CHES20 ATTACKS ###
@@ -957,12 +961,12 @@ def attack(variable, pois_algo, num_pois, poi_spacing, template_dir,
     The template directory is where we store multiple files comprising the
     template.
     """
-    
+
     if not FIXED_KEY and variable != "hw_p" and variable != "p":
         raise Exception("This set DOES NOT use a FIXED KEY")
- 
+
     load_profile(template_dir)
-    
+
     if PLOT:
         plt.plot(POIS[:,0], np.average(TRACES, axis=0)[POIS[:,0]], '*')
         plt.plot(np.average(TRACES, axis=0))
@@ -970,14 +974,17 @@ def attack(variable, pois_algo, num_pois, poi_spacing, template_dir,
         plt.show()
 
     compute_variables(variable)
-    
+    if VARIABLE_FUNC is None:
+        raise click.ClickException("Variable %s can be profiled, but it cannot "
+            "be used to guess the key" % variable)
+
     if num_pois == 0:
         num_pois = len(POIS[0])
 
     if pois_algo != "":
         classify()
         estimate()
-        find_pois(pois_algo, num_pois, k_fold, poi_spacing)
+        find_pois(pois_algo, k_fold, num_pois, poi_spacing)
 
     reduce_traces(num_pois, window)
     found = run_attack(attack_algo, average_bytes, num_pois, pooled_cov,
@@ -989,7 +996,7 @@ def attack(variable, pois_algo, num_pois, poi_spacing, template_dir,
 
 ### CCS18 ATTACKS, but with new load and new bruteforce ###
 
-@cli.command()
+@cli.command("tra_create")
 @click.argument("template_dir", type=click.Path(file_okay=False, writable=True))
 @click.option("--num-pois", default=2, show_default=True,
               help="Number of points of interest.")
@@ -1016,15 +1023,15 @@ def tra_create(template_dir, num_pois, poi_spacing):
 
     if WAIT:
         print("Loading complete")
-        raw_input("Press any key to start\n")
- 
+        input("Press any key to start\n")
+
     if PLOT:
         plt.plot(np.average(TRACES,axis=0),'b')
         plt.show()
 
-    tempKey = KEYS 
-    fixed_key = FIXED_KEY 
- 
+    tempKey = KEYS
+    fixed_key = FIXED_KEY
+
     for knum in range(NUM_KEY_BYTES):
         if(fixed_key):
             tempSbox = [sbox[PLAINTEXTS[i][knum] ^ tempKey[0][knum]] for i in range(len(TRACES))]
@@ -1032,11 +1039,11 @@ def tra_create(template_dir, num_pois, poi_spacing):
             tempSbox = [sbox[PLAINTEXTS[i][knum] ^ tempKey[i][knum]] for i in range(len(TRACES))]
 
         tempHW = [hw[s] for s in tempSbox]
-        
+
         # Sort traces by HW
         # Make 9 blank lists - one for each Hamming weight
         tempTracesHW = [[] for _ in range(9)]
-        
+
         # Fill them up
         for i, trace in enumerate(TRACES):
             HW = tempHW[i]
@@ -1059,7 +1066,7 @@ def tra_create(template_dir, num_pois, poi_spacing):
         for i in range(9):
             for j in range(i):
                 tempSumDiff += np.abs(tempMeans[i] - tempMeans[j])
-        
+
         if PLOT:
             plt.plot(tempSumDiff,label="subkey %d"%knum)
             plt.legend()
@@ -1070,7 +1077,7 @@ def tra_create(template_dir, num_pois, poi_spacing):
             # Find the max
             nextPOI = tempSumDiff.argmax()
             POIs.append(nextPOI)
-            
+
             # Make sure we don't pick a nearby value
             poiMin = max(0, nextPOI - poi_spacing)
             poiMax = min(nextPOI + poi_spacing, len(tempSumDiff))
@@ -1098,8 +1105,8 @@ def tra_create(template_dir, num_pois, poi_spacing):
 
     if PLOT:
         plt.show()
-    
-@cli.command()
+
+@cli.command("tra_attack")
 @click.argument("template_dir", type=click.Path(exists=True, file_okay=False))
 def tra_attack(template_dir):
     """
@@ -1112,48 +1119,45 @@ def tra_attack(template_dir):
     """
     if WAIT:
         print("Loading complete")
-        raw_input("Press any key to start")
-        
+        input("Press any key to start")
+
     if PLOT:
         plt.plot(np.average(TRACES,axis=0),'b')
         plt.show()
-    
-    atkKey = KEYS[0] 
-    
+
+    atkKey = KEYS[0]
+
     scores = []
     bestguess = [0]*16
     pge = [256]*16
 
+    sbox_hw = np.array([hw[v] for v in sbox])
+
     tot = 0
     for knum in range(0,NUM_KEY_BYTES):
         with open(path.join(template_dir, 'POIs_%d' % knum), 'rb') as fp:
-            POIs = pickle.load(fp)
+            POIs = pickle.load(fp, encoding="latin1")
         with open(path.join(template_dir, 'covMatrix_%d' % knum), 'rb') as fp:
-            covMatrix = pickle.load(fp)
+            covMatrix = pickle.load(fp, encoding="latin1")
         with open(path.join(template_dir, 'meanMatrix_%d' % knum), 'rb') as fp:
-            meanMatrix = pickle.load(fp)
+            meanMatrix = pickle.load(fp, encoding="latin1")
 
         # Ring buffer for keeping track of the last N best guesses
         window = [None] * 10
         window_index = 0
-        
+
+        # Log-likelihood of each trace for each HW, only at the key points
+        logs = np.zeros((9, len(TRACES)))
+        with np.errstate(divide="ignore"):
+            for HW in range(9):
+                logs[HW] = np.log(multivariate_normal(meanMatrix[HW],
+                    covMatrix[HW]).pdf(TRACES[:, POIs]))
+
         # Running total of log P_k
         P_k = np.zeros(256)
-        for j, trace in enumerate(TRACES):
-            # Grab key points and put them in a small matrix
-            a = [trace[poi] for poi in POIs]
-            
-            # Test each key
-            for k in range(256):
-                # Find HW coming out of sbox
-                HW = hw[sbox[PLAINTEXTS[j][knum] ^ k]]
-            
-                # Find p_{k,j}
-                rv = multivariate_normal(meanMatrix[HW], covMatrix[HW])
-                p_kj = rv.pdf(a)
-           
-                # Add it to running total
-                P_k[k] += np.log(p_kj)
+        for j in range(len(TRACES)):
+            # Find HW coming out of sbox for each key, add p_{k,j} to the total
+            P_k += logs[sbox_hw[PLAINTEXTS[j][knum] ^ np.arange(256)], j]
 
             guessed = P_k.argsort()[-1]
             window[window_index] = guessed
@@ -1161,27 +1165,27 @@ def tra_attack(template_dir):
             if j % 10 == 1:
                 # import os
                 # os.system('clear')
-                print "PGE ",list(P_k.argsort()[::-1]).index(atkKey[knum]),
+                print("PGE ",list(P_k.argsort()[::-1]).index(atkKey[knum]), end=' ')
                 # for g in P_k.argsort()[::-1]:
                     # if g == atkKey[knum]:
                         # print '\033[92m%02x\033[0m'%g,
                     # else:
                         # print '%02x'%g,
-                print ""
-            
+                print("")
+
             if all(k == atkKey[knum] for k in window) or (j == len(TRACES)-1 and guessed == atkKey[knum]):
-                print "subkey %2d found with %4d traces" % (knum, j)
+                print("subkey %2d found with %4d traces" % (knum, j))
                 tot += 1
                 break
         else:
             p = list(P_k.argsort()[::-1]).index(atkKey[knum])
-            print "subkey %2d NOT found, PGE = %3d" %(knum,p)
+            print("subkey %2d NOT found, PGE = %3d" %(knum,p))
 
-        print ""
+        print("")
         bestguess[knum] = P_k.argsort()[-1]
         pge[knum] = list(P_k.argsort()[::-1]).index(atkKey[knum])
         scores.append(P_k)
-   
+
     print_result(bestguess, atkKey, pge)
     # if BRUTEFORCE:
         # brute_force_bitflip(bestguess, atkKey)
@@ -1201,11 +1205,11 @@ def cra():
     """
     global LOG_PROBA
     LOG_PROBA = [[0 for r in range(256)] for bnum in range(NUM_KEY_BYTES)]
-    
+
     if WAIT:
         print("Loading complete")
-        raw_input("Press any key to start")
- 
+        input("Press any key to start")
+
     if PLOT:
         for t in TRACES:
             plt.plot(t,linewidth=0.5)
@@ -1224,58 +1228,42 @@ def cra():
                 tempSumDiff += np.abs(TRACES[i] - TRACES[j])
         plt.plot(tempSumDiff)
         plt.show()
-    
-    knownkey = KEYS[0] 
+
+    knownkey = KEYS[0]
     numtraces = np.shape(TRACES)[0]-1
-    numpoint = np.shape(TRACES)[1]
-    
+
     bestguess = [0]*16
     pge = [256]*16
 
     stored_cpas = []
 
+    sbox_hw = np.array([hw[v] for v in sbox])
+
+    #Difference from the mean of all points in trace
+    tdiff = TRACES[:numtraces] - np.mean(TRACES, axis=0, dtype=np.float64)
+    sumden2 = np.sum(tdiff*tdiff, axis=0)
+
     for bnum in range(NUM_KEY_BYTES):
-        cpaoutput = [0]*256
         maxcpa = [0]*256
         for kguess in range(256):
-            print "Subkey %2d, hyp = %02x: "%(bnum, kguess),
+            print("Subkey %2d, hyp = %02x: "%(bnum, kguess), end=' ')
 
-            #Initialize arrays and variables to zero
-            sumnum = np.zeros(numpoint)
-            sumden1 = np.zeros(numpoint)
-            sumden2 = np.zeros(numpoint)
-    
-            hyp = np.zeros(numtraces)
-            for tnum in range(numtraces):
-                hyp[tnum] = hw[intermediate(PLAINTEXTS[tnum][bnum], kguess)]
+            hyp = sbox_hw[PLAINTEXTS[:numtraces, bnum] ^ kguess]
+            hdiff = hyp - np.mean(hyp, dtype=np.float64)
 
-            #Mean of hypothesis
-            meanh = np.mean(hyp, dtype=np.float64)
-    
-            #Mean of all points in trace
-            meant = np.mean(TRACES, axis=0, dtype=np.float64)
-    
-            for tnum in range(numtraces):
-                hdiff = (hyp[tnum] - meanh)
-                tdiff = TRACES[tnum, :] - meant
-    
-                sumnum = sumnum + (hdiff*tdiff)
-                sumden1 = sumden1 + hdiff*hdiff 
-                sumden2 = sumden2 + tdiff*tdiff
-    
-            cpaoutput[kguess] = sumnum / np.sqrt(sumden1 * sumden2)
-            maxcpa[kguess] = max(abs(cpaoutput[kguess]))
+            cpaoutput = hdiff.dot(tdiff) / np.sqrt(np.sum(hdiff*hdiff) * sumden2)
+            maxcpa[kguess] = max(abs(cpaoutput))
             LOG_PROBA[bnum][kguess] = maxcpa[kguess]
-            print maxcpa[kguess]
-    
+            print(maxcpa[kguess])
+
         bestguess[bnum] = np.argmax(maxcpa)
-    
+
         cparefs = np.argsort(maxcpa)[::-1]
-    
+
         #Find PGE
         pge[bnum] = list(cparefs).index(knownkey[bnum])
         stored_cpas.append(maxcpa)
-    
+
     print_result(bestguess, knownkey, pge)
     # if BRUTEFORCE:
         # brute_force(stored_cpas, knownkey)

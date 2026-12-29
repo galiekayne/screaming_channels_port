@@ -18,8 +18,8 @@ sc-attack --norm --data-path $TRACES_CHES20/ches20/hackrf_10cm/template_tx_500/ 
 #sc-attack --norm --data-path $TRACES_CHES20/ches20/hackrf_conventional/64MHz_template/ --start-point 1100 --end-point 1700 --num-traces 5000 profile --num-pois 15 --poi-spacing 1 --variable p_xor_k --pois-algo r /tmp/information/conventional/r15/
 
 ### Figure 4
-python src/screamingchannels/sc-compare.py --plot --align /tmp/information/conventional/r/ /tmp/information/cable/r/ compare
-python src/screamingchannels/sc-compare.py --plot --align /tmp/information/conventional/r/ /tmp/information/10cm/r/ compare
+sc-compare --plot --align /tmp/information/conventional/r/ /tmp/information/cable/r/ compare
+sc-compare --plot --align /tmp/information/conventional/r/ /tmp/information/10cm/r/ compare
 
 ### Attacks
 
@@ -41,7 +41,7 @@ sc-attack --norm --data-path $TRACES_CHES20/ches20/hackrf_10cm/attack_tx_500/ --
 sc-attack --norm --data-path $TRACES_CHES20/ches20/hackrf_cable/attack --start-point 937 --end-point 1500 --num-traces 1000 --bruteforce --bit-bound-end 21 attack --variable p_xor_k --num-pois 1 /tmp/information/cable/r/
 
 ### Read max values
-python << END
+python3 << END
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.stats import multivariate_normal, linregress, norm, pearsonr, entropy
@@ -80,5 +80,5 @@ for dir in dirs:
     rmax = np.max(r)
     amx = np.unravel_index(r.argmax(), r.shape)
     rzmax = rz[amx]
-    print "%s $%.2f$, $%3.0f$"%(dir, rmax, rzmax)
+    print("%s $%.2f$, $%3.0f$"%(dir, rmax, rzmax))
 END

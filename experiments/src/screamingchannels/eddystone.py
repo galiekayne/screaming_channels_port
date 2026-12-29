@@ -1,17 +1,21 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 
 # This script handles the interaction with Google Eddystone beacons
 # On ones side, it communicate with the reproduce.py script to synchronize with
 # traces collection, on the other side it connects via BLE to the beacon to
 # trigger encryptions with known plaintext.
 
-import gatt
-from Crypto.Cipher import AES
-import zmq
-import os
-import time
+# It needs BlueZ (Linux) and the packages in the "eddystone" extra.
 
-manager = gatt.DeviceManager(adapter_name='hci0')
+import os
+import sys
+
+import gatt
+import zmq
+from Crypto.Cipher import AES
+
+manager = None
+socket = None
 
 class AnyDevice(gatt.Device):
     def connect_succeeded(self):
@@ -160,18 +164,21 @@ class AnyDevice(gatt.Device):
                 print("Hello")
                 self.unlock_characteristic.read_value()
 
-# ZMQ socket to interact with reproduce.py
-context = zmq.Context()
-socket = context.socket(zmq.REQ)
-socket.connect("tcp://127.0.0.1:7777")
 
-# TODO: make the mac address configurable
-device = AnyDevice(mac_address='d4:37:ce:01:da:52', manager=manager)
-# device = AnyDevice(mac_address='DB:32:09:DE:F9:26', manager=manager)
-# device = AnyDevice(mac_address='DF:14:A5:02:10:0A', manager=manager)
-# device = AnyDevice(mac_address='E5:8F:A5:90:43:80', manager=manager)
-# device = AnyDevice(mac_address='CC:35:30:09:B6:67', manager=manager)
-device.connect()
+def main(mac_address):
+    global manager, socket
+    manager = gatt.DeviceManager(adapter_name='hci0')
 
-manager.run()
+    # ZMQ socket to interact with reproduce.py
+    context = zmq.Context()
+    socket = context.socket(zmq.REQ)
+    socket.connect("tcp://127.0.0.1:7777")
 
+    device = AnyDevice(mac_address=mac_address, manager=manager)
+    device.connect()
+
+    manager.run()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

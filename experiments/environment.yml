@@ -1,0 +1,21 @@
+# conda env create -f environment.yml   (Windows, Linux, macOS)
+name: screaming
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - numpy
+  - scipy
+  - matplotlib-base
+  - click
+  - pyserial
+  - pycryptodome
+  # Radios: keep the ones that you have.
+  - soapysdr
+  - soapysdr-module-hackrf
+  - soapysdr-module-bladerf
+  - soapysdr-module-uhd
+  - soapysdr-module-plutosdr
+  - pip:
+      - -e ./src

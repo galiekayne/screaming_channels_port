@@ -33,7 +33,7 @@ let i++;
 done
 
 # Print Table 4
-python << END
+python3 << END
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.stats import multivariate_normal, linregress, norm, pearsonr, entropy

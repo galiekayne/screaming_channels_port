@@ -15,7 +15,7 @@ cd $SC/experiments
 sc-attack --num-key-bytes 1 --plot --norm --data-path $TRACES_CHES20/ches20/hackrf_conventional/64MHz_template/ --start-point 1000 --end-point 2000 --num-traces 5000 profile --num-pois 1 --poi-spacing 1 --variable hw_sbox_out --pois-algo r /tmp/distortion/conventional/hw_sbox_out
 sc-attack --num-key-bytes 1 --plot --norm --data-path $TRACES_CHES20/ches20/hackrf_conventional/64MHz_template/ --start-point 1000 --end-point 2000 --num-traces 5000 profile --num-pois 1 --poi-spacing 1 --variable p_xor_k --pois-algo r /tmp/distortion/conventional/p_xor_k
 
-python src/screamingchannels/sc-compare.py --plot --align --num-key-bytes 1 /tmp/distortion/conventional/p_xor_k/ /tmp/distortion/conventional/hw_sbox_out/ compare
+sc-compare --plot --align --num-key-bytes 1 /tmp/distortion/conventional/p_xor_k/ /tmp/distortion/conventional/hw_sbox_out/ compare
 
 ### Direct correlation
 sc-attack --num-key-bytes 1 --plot --norm --data-path $TRACES_CHES20/ches20/hackrf_conventional/64MHz_template/ --start-point 1000 --end-point 2000 --num-traces 5000 profile --num-pois 1 --poi-spacing 1 --variable hw_sbox_out --pois-algo corr /tmp/distortion/conventional/hw_sbox_out_corr
@@ -27,17 +27,17 @@ sc-attack --num-key-bytes 1 --plot --norm --data-path $TRACES_CHES20/ches20/hack
 sc-attack --num-key-bytes 1 --plot --norm --data-path $TRACES_CHES20/ches20/hackrf_10cm/template_tx_500/ --start-point 0 --end-point 0 --num-traces 5000 profile --variable p_xor_k --pois-algo r --num-pois 1 /tmp/distortion/10cm/p_xor_k
 
 ### Correlation between conventional,cable, and 10cm
-python src/screamingchannels/sc-compare.py --align --num-key-bytes 1 /tmp/distortion/conventional/p_xor_k/ /tmp/distortion/cable/p_xor_k/ compare 
-python src/screamingchannels/sc-compare.py --align --num-key-bytes 1 /tmp/distortion/conventional/p_xor_k/ /tmp/distortion/10cm/p_xor_k/ compare
-python src/screamingchannels/sc-compare.py --align --num-key-bytes 1 /tmp/distortion/cable/p_xor_k/ /tmp/distortion/10cm/p_xor_k/ compare
+sc-compare --align --num-key-bytes 1 /tmp/distortion/conventional/p_xor_k/ /tmp/distortion/cable/p_xor_k/ compare 
+sc-compare --align --num-key-bytes 1 /tmp/distortion/conventional/p_xor_k/ /tmp/distortion/10cm/p_xor_k/ compare
+sc-compare --align --num-key-bytes 1 /tmp/distortion/cable/p_xor_k/ /tmp/distortion/10cm/p_xor_k/ compare
 
 ### Figure 6a, 6b
-python src/screamingchannels/sc-compare.py --plot --align --num-key-bytes 1 /tmp/distortion/cable/p_xor_k/ /tmp/distortion/cable/hw_sbox_out/ compare
-python src/screamingchannels/sc-compare.py --plot --align --num-key-bytes 1 /tmp/distortion/10cm/p_xor_k/ /tmp/distortion/10cm/hw_sbox_out/ compare
+sc-compare --plot --align --num-key-bytes 1 /tmp/distortion/cable/p_xor_k/ /tmp/distortion/cable/hw_sbox_out/ compare
+sc-compare --plot --align --num-key-bytes 1 /tmp/distortion/10cm/p_xor_k/ /tmp/distortion/10cm/hw_sbox_out/ compare
 
 ### Figure 6c, 6d
-python src/screamingchannels/sc-compare.py --plot --align --num-key-bytes 1 /tmp/distortion/cable/hw_sbox_out/ /tmp/distortion/10cm/hw_sbox_out/ compare
-python src/screamingchannels/sc-compare.py --plot --align --num-key-bytes 1 /tmp/distortion/cable/p_xor_k/ /tmp/distortion/10cm/p_xor_k/ compare
+sc-compare --plot --align --num-key-bytes 1 /tmp/distortion/cable/hw_sbox_out/ /tmp/distortion/10cm/hw_sbox_out/ compare
+sc-compare --plot --align --num-key-bytes 1 /tmp/distortion/cable/p_xor_k/ /tmp/distortion/10cm/p_xor_k/ compare
 
 ### Profile all bytes
 sc-attack --norm --data-path $TRACES_CHES20/ches20/hackrf_conventional/64MHz_template/ --start-point 1100 --end-point 1700 --num-traces 5000 profile --num-pois 1 --poi-spacing 1 --variable p_xor_k --pois-algo r /tmp/distortion/conventional/r/p_xor_k
@@ -56,7 +56,7 @@ sc-attack --norm --data-path $TRACES_CHES20/ches20/hackrf_10cm/attack_tx_500/ --
 sc-attack --norm --data-path $TRACES_CHES20/ches20/hackrf_10cm/attack_tx_500/ --start-point 0 --end-point 0 --num-traces 1273 --bruteforce attack --variable p_xor_k --num-pois 1 /tmp/distortion/10cm/r/p_xor_k --attack-algo pdf --pooled-cov
 sc-attack --norm --data-path $TRACES_CHES20/ches20/hackrf_10cm/attack_tx_500/ --start-point 0 --end-point 0 --num-traces 1273 --bruteforce attack --variable p_xor_k --num-pois 1 /tmp/distortion/10cm/r/p_xor_k 
 
-python << END
+python3 << END
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.stats import multivariate_normal, linregress, norm, pearsonr, entropy
@@ -96,8 +96,8 @@ for dir in dirs:
     rmax = np.max(r)
     amx = np.unravel_index(r.argmax(), r.shape)
     rzmax = rz[amx]
-    print dir, rmax, rzmax
-    #print "%s $%.2f$, $%3.0f$"%(dir, rmax, rzmax)
+    print(dir, rmax, rzmax)
+    #print("%s $%.2f$, $%3.0f$"%(dir, rmax, rzmax))
 END
 
 ### study distortion with linear regression

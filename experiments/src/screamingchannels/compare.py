@@ -1,10 +1,14 @@
-#!/usr/bin/python2
-# The collection script has to use Python 2 for GNUradio, so keep using it here.
+#!/usr/bin/env python3
+"""
+Compare the profiles made with "sc-attack profile" (sc-compare).
+"""
+
+from os import path
 
 import click
 import numpy as np
 from matplotlib import pyplot as plt
-from scipy.stats import multivariate_normal, linregress, norm, pearsonr, entropy
+from scipy.stats import pearsonr
 
 SMALL_SIZE = 8*4
 MEDIUM_SIZE = 10*4
@@ -17,12 +21,6 @@ plt.rc('xtick', labelsize=SMALL_SIZE)    # fontsize of the tick labels
 plt.rc('ytick', labelsize=SMALL_SIZE)    # fontsize of the tick labels
 plt.rc('legend', fontsize=SMALL_SIZE)    # legend fontsize
 plt.rc('figure', titlesize=BIGGER_SIZE)  # fontsize of the figure title
-
-import os
-from os import path
-from scipy.stats import multivariate_normal, linregress, norm, pearsonr, entropy
-from scipy import signal
-import pickle
 
 PLOT = None
 
@@ -64,7 +62,7 @@ def correlate(a, b):
       cor = cov / (len(a) * np.std(a) *
               np.std(b))
       return cor[len(a)-1]
- 
+
 @click.group()
 @click.argument("template_dir_1", type=click.Path(file_okay=False, writable=True))
 @click.argument("template_dir_2", type=click.Path(file_okay=False, writable=True))
@@ -166,7 +164,7 @@ def cli(template_dir_1, template_dir_2, template_dir_3, plot, align, remove_dc, 
                 MEANS_1[bnum,:,poi] = MEANS_1[bnum,:,poi] - dc_1
                 dc_2 = np.average(MEANS_2[bnum,:,poi])
                 MEANS_2[bnum,:,poi] = MEANS_2[bnum,:,poi] - dc_2
- 
+
 @cli.command()
 def compare():
     """
@@ -177,19 +175,19 @@ def compare():
     if np.shape(MEANS_1[0,:,0]) == np.shape(MEANS_2[0,:,0]):
         correlation_templates = np.zeros((NUM_KEY_BYTES, NUM_POIS))
         p_templates = np.zeros((NUM_KEY_BYTES, NUM_POIS))
-        print "Correlation between templates"
+        print("Correlation between templates")
         for poi in range(NUM_POIS):
             for i in range(NUM_KEY_BYTES):
                 #cor = correlate(MEANS_1[i,:,poi], MEANS_2[i,:,poi])
                 r, p = pearsonr(MEANS_1[i,:,poi], MEANS_2[i,:,poi])
                 correlation_templates[i, poi] = r
                 p_templates[i, poi] = p
-                print "POI %2d, BYTE %2d, COR %.2f, -LOG10(p) %.2f"%(poi, i, r, -np.log10(p))
+                print("POI %2d, BYTE %2d, COR %.2f, -LOG10(p) %.2f"%(poi, i, r, -np.log10(p)))
 
 
     # correlation among bytes
-    print ""
-    print "Correlation among models of subkeys, for each template"
+    print("")
+    print("Correlation among models of subkeys, for each template")
     correlation_bytes_1 = np.zeros((NUM_KEY_BYTES, NUM_KEY_BYTES, NUM_POIS))
     correlation_bytes_2 = np.zeros((NUM_KEY_BYTES, NUM_KEY_BYTES, NUM_POIS))
     for poi in range(NUM_POIS):
@@ -199,16 +197,16 @@ def compare():
                 cor2 = correlate(MEANS_2[i,:,poi], MEANS_2[j,:,poi])
                 correlation_bytes_1[i, j, poi] = cor1
                 correlation_bytes_2[i, j, poi] = cor2
-                print "POI %2d, BYTE A %2d, BYTE B %2d, COR %.2f %.2f"%(poi, i, j,
-                        cor1, cor2)
+                print("POI %2d, BYTE A %2d, BYTE B %2d, COR %.2f %.2f"%(poi, i, j,
+                        cor1, cor2))
 
 
     if PLOT:
         for spine in plt.gca().spines.values():
                 spine.set_visible(False)
-      
+
         num_plots = 3
-        plt.subplots_adjust(hspace = 1) 
+        plt.subplots_adjust(hspace = 1)
 
         # mean
         plt.subplot(num_plots, 1, 1)
@@ -263,7 +261,7 @@ def compare():
         plt.axhline(y=5, label="5", color='blue')
         plt.axhline(y=-5, label="-5", color='blue')
         plt.legend(loc='upper right')
- 
+
         plt.show()
 
         if np.shape(MEANS_1[0,:,0]) == np.shape(MEANS_2[0,:,0]):
@@ -274,7 +272,7 @@ def compare():
                 plt.title("Profiles (poi %d)"%(i))
                 plt.xlabel("samples")
                 plt.ylabel("normalized amplitude")
- 
+
                 for bnum in range(0,NUM_KEY_BYTES):
                     plt.errorbar(CLASSES,
                                  MEANS_1[bnum][:, i],
@@ -289,11 +287,11 @@ def compare():
                                  fmt='--o',
                                  label="subkey %d"%bnum,
                                  color='r')
- 
+
                 plt.legend(loc='upper right')
 
             plt.show()
- 
+
             # coorrelation between templates
             plt.subplots_adjust(hspace = 0.6)
             for i in range(NUM_POIS):
@@ -301,11 +299,11 @@ def compare():
                 plt.title("Correlation between profiles (poi %d)"%(i))
                 plt.xlabel("byte")
                 plt.ylabel("correlation")
- 
+
                 plt.plot(correlation_templates[:, i])
 
             plt.show()
- 
+
         # coorrelation between bytes
         plt.subplots_adjust(hspace = 0.6)
         for poi in range(NUM_POIS):

@@ -28,7 +28,7 @@ done \
 done
 
 # Plot
-python << END
+python3 << END
 import numpy as np
 import matplotlib.pyplot as plt
 import csv

@@ -52,7 +52,7 @@ sc-attack --norm --data-path $TRACES_CHES20/ccs18/tinyaes_anechoic_10m_080618_at
 
 
 # Plot
-python << END
+python3 << END
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.stats import multivariate_normal, linregress, norm, pearsonr, entropy
@@ -94,6 +94,6 @@ for dir in dirs:
     rmax = np.max(r)
     amx = np.unravel_index(r.argmax(), r.shape)
     rzmax = rz[amx]
-    print "%s $%.2f$, $%3.0f$"%(dir, rmax, rzmax)
+    print("%s $%.2f$, $%3.0f$"%(dir, rmax, rzmax))
 END
 

@@ -19,7 +19,7 @@ sc-attack --norm --data-path $TRACES_CHES20/ches20/connection/usrp_10cm_direct_s
 
 
 # Print Table 6
-python << END
+python3 << END
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.stats import multivariate_normal, linregress, norm, pearsonr, entropy

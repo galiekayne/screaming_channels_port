@@ -1,4 +1,7 @@
-#!/usr/bin/python2
+#!/usr/bin/env python3
+"""
+Turn a raw IQ capture into aligned, averaged side-channel traces.
+"""
 import numpy as np
 
 from matplotlib import pyplot as plt
@@ -6,7 +9,6 @@ from matplotlib import mlab
 
 from scipy import signal
 from scipy.signal import butter, lfilter
-import peakutils
 
 #
 # Filter creation functions taken from https://stackoverflow.com/a/12233959
@@ -64,7 +66,7 @@ def find_starts(config, data):
     The result is a list of indices where interesting activity begins, as well
     as the trigger signal and its average.
     """
-    
+
     trigger = butter_bandpass_filter(
         data, config.bandpass_lower, config.bandpass_upper,
         config.sampling_rate, 6)
@@ -78,10 +80,10 @@ def find_starts(config, data):
     average = np.average(trigger[start_idx:])
     maximum = np.max(trigger[start_idx:])
     minimum = np.min(trigger[start_idx:])
-    middle = (np.max(trigger[start_idx:]) - min(trigger[start_idx:])) / 2
+    middle = (maximum - minimum) / 2
     if average < 1.1*middle:
-        print ""
-        print "Adjusting average to avg + (max - avg) / 2"
+        print("")
+        print("Adjusting average to avg + (max - avg) / 2")
         average = average + (maximum - average) / 2
     offset = -int(config.trigger_offset * config.sampling_rate)
 
@@ -120,155 +122,102 @@ def extract(capture_file, config, average_file_name=None, plot=False):
     average_file_name specifies the file to write the average to (i.e. the
     template candidate).
     """
-    try:
-        
-        with open(capture_file) as f:
-            data = np.fromfile(f, dtype=np.complex64)
+    template = np.load(config.template_name) if config.template_name else None
+    trace_length = int(config.signal_length * config.sampling_rate)
+    if template is not None and len(template) != trace_length:
+        print("WARNING: Template length doesn't match collection parameters. "
+              "Is this the right template?")
 
-        # assert len(data) != 0, "ERROR, empty data just after measuring"
-        if len(data) == 0:
-            print "Warning! empty data, replacing with zeros"
-            template = np.load(config.template_name)
-            return np.zeros(len(template))
+    # A single bad capture must not stop a long collection. When no trace can be
+    # extracted we return zeros, which are discarded when loading the traces.
+    empty = np.zeros(len(template) if template is not None else trace_length)
 
-        # plt.plot(data)
-        # plt.show()
+    data = np.fromfile(capture_file, dtype=np.complex64)
+    if len(data) == 0:
+        print("Warning! empty data, replacing with zeros")
+        return empty
 
-        template = np.load(config.template_name) if config.template_name else None
-        if template is not None and len(template) != int(
-                config.signal_length * config.sampling_rate):
-            print("WARNING: Template length doesn't match collection parameters. "
-                  "Is this the right template?")
+    # cut useless transient
+    data = data[int(config.drop_start * config.sampling_rate):]
+    if len(data) == 0:
+        print("Warning! empty data after drop start, replacing with zeros")
+        return empty
 
-        # cut usless transient
-        data = data[int(config.drop_start * config.sampling_rate):]
+    # polar discriminator
+    # fdemod = data[1:] * np.conj(data[:-1])
+    # fdemod = np.angle(fdemod)
+    # data = fdemod
 
-        # assert len(data) != 0, "ERROR, empty data after drop_start"
-        if len(data) == 0:
-           print "Warning! empty data after drop start, replacing with zeros"
-           template = np.load(config.template_name)
-           return np.zeros(len(template))
+    data = np.absolute(data)
 
-   
-        # polar discriminator
-        # fdemod = data[1:] * np.conj(data[:-1])
-        # fdemod = np.angle(fdemod)
-        # plt.plot(fdemod)
-        # plt.show()
-        # return fdemod
-        # data = fdemod
+    #
+    # extract/align trace with trigger frequency + autocorrelation
+    #
+    trace_starts, trigger, trigger_avg = find_starts(config, data)
 
-        data = np.absolute(data)
+    # extract at trigger + autocorrelate with the first to align
+    cutoff = config.sampling_rate / 4
+    template_lpf = None
+    traces = []
+    for start in trace_starts:
+        if len(traces) >= config.num_traces_per_point:
+            break
 
-        #
-        # extract/aling trace with trigger frequency + autocorrelation
-        #
-        trace_starts, trigger, trigger_avg = find_starts(config, data)
-        
-        # extract at trigger + autocorrelate with the first to align
-        traces = []
-        trace_length = int(config.signal_length * config.sampling_rate)
-        for start in trace_starts:
-            if len(traces) >= config.num_traces_per_point:
-                break
+        stop = start + trace_length
 
-            stop = start + trace_length
+        if stop > len(data):
+            break
 
-            if stop > len(data):
-                break
+        # The trigger offset reaches before the beginning of the capture.
+        if start < 0:
+            continue
 
-            trace = data[start:stop]
-            if template is None:
-                template = trace
-                continue
+        trace = data[start:stop]
+        if template is None:
+            template = trace
+            continue
 
-            trace_lpf = butter_lowpass_filter(trace, config.sampling_rate / 4,
+        if template_lpf is None:
+            template_lpf = butter_lowpass_filter(template, cutoff,
                     config.sampling_rate)
-            template_lpf = butter_lowpass_filter(template, config.sampling_rate / 4,
-                    config.sampling_rate)
-            
-            correlation = signal.correlate(trace_lpf**2, template_lpf**2)
-            
-            # print max(correlation)
-            if max(correlation) <= config.min_correlation:
-                continue
+        trace_lpf = butter_lowpass_filter(trace, cutoff, config.sampling_rate)
 
-            shift = np.argmax(correlation) - (len(template)-1)
-            traces.append(data[start+shift:stop+shift])
+        correlation = signal.correlate(trace_lpf**2, template_lpf**2)
+        if max(correlation) <= config.min_correlation:
+            continue
 
-        # Reject outliers for each point in time.
-        #
-        # We reject a fixed number; while basing the decision on the standard
-        # deviation would be nicer, we can't implement it with efficient numpy
-        # operations: discarding a variable number of elements per column would not
-        # yield a proper matrix again, so we'd need a Python loop...
-        #
-        # It should be enough to discard high values and keep everything on the low
-        # side because interference always increases the energy (assuming that our
-        # alignment is correct).
-        # histo, bins = np.histogram(traces, bins=50)
-        # arg = np.array(peakutils.indexes(histo, thres=0))
-        # binmax = bins[arg]
-        # maxima = histo[arg]
-        # mode = binmax[np.argmax(maxima)]
-        # reject_low = np.min(traces)
-        # reject_high = np.max(traces)
-        # if len(maxima) > 1:
-            # low = min(binmax)
-            # # high = max(binmax)
-            # if low < mode:
-                # reject_low = (mode - low) / 2.2
-            # # if high > mode:
-                # # reject_high = (high - mode) / 2
-        # print binmax
-        # plt.plot(binmax, maxima, '*')
-        # plt.plot(bins[:-1], histo);
-        # plt.show()
-        # plt.plot(np.asarray(traces).T, '*')
-        # plt.axhline(y=mode)
-        # plt.axhline(y=reject_low)
-        # plt.axhline(y=reject_high)
-        # plt.show()
+        shift = np.argmax(correlation) - (len(template)-1)
+        # Aligning moved the trace over one end of the capture.
+        if start + shift < 0 or stop + shift > len(data):
+            continue
+        traces.append(data[start+shift:stop+shift])
 
-        # num_reject = int(0.05 * len(traces))
-        # points = np.asarray(traces).T
-        # points.sort()
-        # avg = points[:, num_reject:(len(traces) - num_reject)].mean(axis=1)
-        avg = np.average(traces, axis=0)
+    if len(traces) == 0:
+        print("Warning! no trace found in the capture, replacing with zeros")
+        return empty
 
-        if np.shape(avg) == ():
-            return np.zeros(len(template))
+    avg = np.average(traces, axis=0)
 
-        if average_file_name:
-            np.save(average_file_name, avg)
+    if average_file_name:
+        np.save(average_file_name, avg)
 
-        if plot:
-            plot_results(config, data, trigger, trigger_avg, trace_starts, traces)
+    if plot:
+        plot_results(config, data, trigger, trigger_avg, trace_starts, traces)
 
-        std = np.std(traces,axis=0)
+    std = np.std(traces,axis=0)
 
-        print "Extracted "
-        print "Number = ",len(traces)
-        print "avg[Max(std)] = %.2E"%avg[std.argmax()]
-        print "Max(u) = Max(std) = %.2E"%(max(std))
-        print "Max(u_rel) = %.2E"%(100*max(std)/avg[std.argmax()]),"%"
+    print("Extracted ")
+    print("Number = ",len(traces))
+    print("avg[Max(std)] = %.2E"%avg[std.argmax()])
+    print("Max(u) = Max(std) = %.2E"%(max(std)))
+    print("Max(u_rel) = %.2E"%(100*max(std)/avg[std.argmax()]),"%")
 
-        # plt.plot(avg, 'r')
-        # plt.plot(template, 'b')
-        # plt.show()
-
-        if config.keep_all:
-            return traces
-        else:
-            return avg
-
-    except:
-        print "Error, returning zeros"
-        template = np.load(config.template_name)
-        return np.zeros(len(template))
+    if config.keep_all:
+        return traces
+    return avg
 
 def plot_results(config, data, trigger, trigger_average, starts, traces):
-    plt.subplots_adjust(hspace = 0.6) 
+    plt.subplots_adjust(hspace = 0.6)
     plt.subplot(4, 1, 1)
 
     t = np.linspace(0,len(data) / config.sampling_rate, len(data))
@@ -276,7 +225,7 @@ def plot_results(config, data, trigger, trigger_average, starts, traces):
     plt.title("Time domain capture")
     plt.xlabel("time [s]")
     plt.ylabel("normalized amplitude")
-   
+
     plt.plot(t, trigger*100)
     plt.axhline(y=trigger_average*100, color='y')
     trace_length = int(config.signal_length * config.sampling_rate)
@@ -302,7 +251,7 @@ def plot_results(config, data, trigger, trigger_average, starts, traces):
         # sides='default', scale_by_freq=None, return_line=None)
 
     if(len(traces) == 0):
-        print "WARNING: no encryption was extracted"
+        print("WARNING: no encryption was extracted")
     else:
         t = np.linspace(0,len(traces[0]) / config.sampling_rate, len(traces[0]))
         plt.subplot(4, 1, 3)
@@ -320,6 +269,3 @@ def plot_results(config, data, trigger, trigger_average, starts, traces):
         plt.ylabel("normalized amplitude")
 
     plt.show()
-
-if __name__ == "__main__":
-    extract(True)

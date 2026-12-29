@@ -40,7 +40,7 @@ done \
 
 
 # Plot Figure 14
-python << END
+python3 << END
 import numpy as np
 import matplotlib.pyplot as plt
 import csv
@@ -66,7 +66,7 @@ with open('bruteforce_averaged.csv','r') as csvfile:
     for row in plots:
         x.append(int(row[0]))
         y.append(float(row[1][2:]))
-	z.append(float(row[2]) + float(row[3]))
+        z.append(float(row[2]) + float(row[3]))
 x = np.array(x)
 y = np.array(y)
 z = np.array(z)
@@ -80,7 +80,7 @@ with open('bruteforce_independent.csv','r') as csvfile:
     for row in plots:
         x2.append(int(row[0]))
         y2.append(float(row[1][2:]))
-	z2.append(float(row[2]) + float(row[3]))
+        z2.append(float(row[2]) + float(row[3]))
 x2 = np.array(x2)
 y2 = np.array(y2)
 z2 = np.array(z2)
