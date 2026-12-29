@@ -227,7 +227,7 @@ for ((i=0;i<${#CHIPS[@]};++i)); do
     done
 done
 
-python << END
+python3 << END
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.stats import multivariate_normal, linregress, norm, pearsonr, entropy
@@ -325,20 +325,22 @@ def measure(names, devices, repetitions, norm, normattack):
             information.append(ravg)
             j += 1
             
-            print dir
+            print(dir)
             with open(path.join(dir, "same%s.txt"%normattack), "a+") as f:
+                f.seek(0)
                 rank_same = f.readline()[2:]
                 if rank_same == "":
                     rank_same = 30
                 else:
                     rank_same = float(rank_same)
             with open(path.join(dir, "reuse%s.txt"%normattack), "a+") as f:
+                f.seek(0)
                 rank_reuse = f.readline()[2:]
                 if rank_reuse == "":
                     rank_reuse = 30
-	        else:
+                else:
                     rank_reuse = float(rank_reuse)
-	        ranks_same.append(rank_same)
+                ranks_same.append(rank_same)
             ranks_reuse.append(rank_reuse)
     
     return confidence_p, confidence_rz, information, distortion, xlabels, ranks_same, ranks_reuse
@@ -351,9 +353,9 @@ x, x, information_average_bytes_norm2, distortion_average_bytes_norm2, xlabels, 
 x, x, information_average_bytes_norm12, distortion_average_bytes_norm12, xlabels, rank_same_average_bytes_norm12, rank_reuse_average_bytes_norm12 = measure(names, devices, repetitions, "_norm12", "_average_bytes_norm12")
 
 for a, b, name in zip(p,rz,names):
-    print name, a, b
+    print(name, a, b)
 for a, b, name in zip(p_nonorm,rz_nonorm,names):
-    print name, a, b
+    print(name, a, b)
 
 plt.title("Similarity")
 plt.ylabel("r(Px,PA0)")

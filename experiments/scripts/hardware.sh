@@ -15,4 +15,4 @@ sc-attack --norm --data-path $TRACES_CHES20/ches20/hwcrypto/USRP_B210/10cm/false
 sc-attack --norm --data-path $TRACES_CHES20/ches20/hwcrypto/USRP_B210/10cm/false/ --start-point 1825 --end-point 1925 --num-traces 350000 profile /tmp/ecb/hw_c --pois-algo r --num-pois 1 --variable hw_c
 
 # Figure 16
-python src/screamingchannels/sc-compare.py --plot --template-dir-3 /tmp/ecb/hw_c /tmp/ecb/hw_p/ /tmp/ecb/hw_k/  compare
+sc-compare --plot --template-dir-3 /tmp/ecb/hw_c /tmp/ecb/hw_p/ /tmp/ecb/hw_k/  compare

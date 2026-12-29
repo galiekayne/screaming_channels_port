@@ -237,7 +237,7 @@ experiment.
    ![Devices](assets/figures/devices.jpg) 
 
 1. **Software Defined Radio (SDR)**\\
-   In principle any SDR supported by Gnuradio should be easy to support with our
+   In principle any SDR supported by SoapySDR should be easy to support with our
    code or already supported. Note that the radio should support the 2.4GHz band
    at which BLE operates. In practice, we extensively used the following
    models, which are "guaranteed" to work.
@@ -361,6 +361,10 @@ setup, too.
 
 [<em><small>Back to top</small></em>]({{ "/" | absolute_url }})
 
+***New here?*** [RUNNING.md](https://github.com/galiekayne/screaming_channels_port/blob/master/docs/RUNNING.md)
+is a short step-by-step guide for Linux and Windows, including how to talk to
+the target with minicom.
+
 1. [Install](#Install)
 1. [Firmware](#Firmware)
 1. [Regulation](#Regulation)
@@ -389,22 +393,18 @@ We offer two installation methods:
 
 ### <a name="Native"></a>Native
 
-You need Python2 and Python3, and setuptools (```pip install setuptools```).
-You also need a working installation of Gnuradio 3.7, uhd (USRP), gr-osmosdr and
-hackrf (HackRF). Follow the Gnuradio guidelines and chose the installation
-method you prefer. For example, using the packages:
+You need Python 3.9 or later, and SoapySDR with the module for your radio. See
+[experiments/README.md](https://github.com/galiekayne/screaming_channels_port/blob/master/experiments/README.md)
+for all the options, including Windows. For example, on Ubuntu:
 ```
-apt install gnuradio # Version 3.7, alternatively install from source.
-apt install gr-osmosdr
-apt install hackrf
-apt install bluez
-pip3 install gatt==0.2.7 pyzmq==17.1.2
+apt install soapysdr-tools python3-soapysdr python3-venv
+apt install soapysdr-module-hackrf soapysdr-module-uhd soapysdr-module-bladerf
 ```
 
 Get the code.
 ```
-git clone https://github.com/eurecom-s3/screaming_channels
-cd screaming_channels
+git clone https://github.com/galiekayne/screaming_channels_port
+cd screaming_channels_port
 ```
 
 Export an environment variable pointing to the project.
@@ -415,9 +415,10 @@ export SC=/path/to/screaming_channels
 Install Python code for trace collection, analysis, and attack.
 ```
 cd experiments/src/
-python2 setup.py install
-# python2 setup.py install --user # To install locally instead of system wide
-# python2 setup.py develop # To make changes to the source effective immediately
+python3 -m venv --system-site-packages ~/screaming # To see python3-soapysdr
+source ~/screaming/bin/activate
+pip install -e .
+# pip install -e .[eddystone] # Also for the attack against Eddystone beacons (needs bluez)
 ```
 
 Quick check.
@@ -426,9 +427,9 @@ sc-experiment --help # Collection
 sc-attack --help # Analysis and attack
 ```
 
-***Note:*** Why Python 2? Because when we started this project in 2018 Gnuradio
-did not support Python 3. We might port the full project to Python 3, but not
-in the near future.
+***Note:*** The original code used Python 2 and Gnuradio 3.7. This version was
+ported to Python 3 and SoapySDR. The Docker image described below still contains
+the original code.
 
 Install the Histogram Enumeration Library for key enumeration (bruteforcing the
 remaining bits that were not found with a purely side-channel attack).
@@ -493,14 +494,12 @@ sudo ninja uninstall
 Then, you have to install the python module.
 ```
 cd python_hel/python_hel
-python2 setup.py install
-# python2 setup.py install --user # To install locally instead of system wide
-# python2 setup.py develop # To make changes to the source effective immediately
+pip install .
 ```
 
 Quick test.
 ```
-python2 python_hel/python_hel/hel.py
+python -c "from python_hel import hel"
 ```
 
 ***Note:*** We have taken the original work ([paper][hel-paper], [code][hel-code]),
@@ -1455,7 +1454,7 @@ correlation, correlation between conventional 10cm and cable, Figures 6a, 6b,
 Table 2 (but differently from other scripts it does not generate the LaTex
 sources directly), Figure 7a, 7b, and correlation bewteen full profile and model
 build with linear regression. To be precise, the horizontal label for Figures
-6c and 6d was hardwired in src/screamingchannels/sc-compare.py.
+6c and 6d was hardwired in src/screamingchannels/compare.py.
 ```
 cd $SC/experiments/
 bash scripts/distortion.sh
@@ -2343,7 +2342,7 @@ sc-attack --norm --plot --data-path $TRACES_CHES20/ches20/eddystone/hackrf/pca10
 Profile (and Figure 22b):
 ```
 sc-attack --plot --norm --data-path $TRACES_CHES20/ches20/eddystone/hackrf/pca10040/device_h/unlock_2/ --start-point 750 --end-point 770 --num-traces 70000 profile /tmp/eddystone --pois-algo r --num-pois 1 --variable p_xor_k
-python src/screamingchannels/sc-compare.py --plot /tmp/eddystone /tmp/eddystone compare
+sc-compare --plot /tmp/eddystone /tmp/eddystone compare
 ```
 
 Attack:

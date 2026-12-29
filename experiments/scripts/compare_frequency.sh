@@ -98,7 +98,7 @@ for ((i=0;i<${#CHANNELS[@]};++i)); do
 done
 
 # Compute comparison table
-python << END
+python3 << END
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.stats import multivariate_normal, linregress, norm, pearsonr, entropy
@@ -128,7 +128,7 @@ def load_profile(dir):
 #    if path.isfile(path.join(dir, "PROFILE_MIS.npy")):
 #        MIS = np.load(path.join(dir, "PROFILE_MIS.npy"))
 #    else:
-#	MIS = np.zeros(2)
+#       MIS = np.zeros(2)
     return MEAN_TRACE, MEANS[0], STDS[0], POIS[0], RS, RZS#, MIS
 
 index = [""]+["\\\boldmath\$P_{%d}\$"%i for i in range(4)]

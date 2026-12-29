@@ -23,7 +23,7 @@ done
 #SIZE=10000
 #
 ## Plot
-python << END
+python3 << END
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.stats import multivariate_normal, linregress, norm, pearsonr, entropy
@@ -82,7 +82,7 @@ for style, type in zip(["-","--","-.","-*"],["ch1", "ch2", "eg", "mr"]):
     for i in x:
         r, rz, poi = load_profile("/tmp/%s_%d"%(type,i))
         rs.append(r[0][poi])
-	rzs.append(rz[0][poi])
+        rzs.append(rz[0][poi])
     ax1.plot(x, rs, style, label=type, linewidth=5.0, markersize=15)
     ax2.plot(x, rzs, style, label=type, linewidth=5.0, markersize=15)
 ax1.legend(loc='lower right')

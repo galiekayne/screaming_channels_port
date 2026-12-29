@@ -54,7 +54,7 @@ done \
 done
 
 # Plot Figure 13
-python << END
+python3 << END
 import numpy as np
 import matplotlib.pyplot as plt
 import csv
@@ -95,7 +95,7 @@ for poi in range(1,6):
         for row in plots:
             x2[poi].append(int(row[0]))
             y2[poi].append(float(row[1][2:]))
-    	    z2[poi].append(float(row[2]) + float(row[3]))
+            z2[poi].append(float(row[2]) + float(row[3]))
     x2[poi] = np.array(x2[poi])
     y2[poi] = np.array(y2[poi])
     z2[poi] = np.array(z2[poi])

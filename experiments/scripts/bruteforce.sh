@@ -27,7 +27,7 @@ done \
 > bruteforce.csv
 
 # Plot
-python << END
+python3 << END
 import numpy as np
 import matplotlib.pyplot as plt
 import csv
@@ -53,7 +53,7 @@ with open('bruteforce.csv','r') as csvfile:
     for row in plots:
         x.append(int(row[0]))
         y.append(float(row[1][2:]))
-	z.append(float(row[2]) + float(row[3]))
+        z.append(float(row[2]) + float(row[3]))
 x = np.array(x)
 y = np.array(y)
 z = np.array(z)
