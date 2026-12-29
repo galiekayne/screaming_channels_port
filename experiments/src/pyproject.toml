@@ -18,22 +18,23 @@ dependencies = [
     "scipy",
     "pyserial",
     "matplotlib",
+    "pycryptodome",
 ]
 
 [project.optional-dependencies]
-# SoapySDR provides the cross-platform SDR layer used for live capture.
-# It is a native module and is normally installed from the PothosSDR bundle
-# (Windows) or system packages (e.g. soapysdr-tools + soapysdr-module-hackrf/
-# bladerf/uhd on Linux) rather than from PyPI. It is optional: the attacks and
-# the file-replay capture source work without it.
-sdr = ["SoapySDR"]
+# Live capture also needs SoapySDR, a native library that is not on PyPI. Install
+# it with conda or with the packages of your system (see experiments/README.md).
+# The Eddystone experiment needs BlueZ, so it works only on Linux.
+eddystone = ["pyzmq", "gatt"]
 dev = ["pytest"]
 
 [project.scripts]
 sc-experiment = "screamingchannels.reproduce:cli"
 sc-attack = "screamingchannels.attack:cli"
 sc-snr = "screamingchannels.snr_compare:main"
+sc-compare = "screamingchannels.compare:cli"
 sc-automate = "screamingchannels.automation:main"
+sc-automate-compare = "screamingchannels.automation_compare:main"
 
 [tool.setuptools.packages.find]
 include = ["screamingchannels*"]

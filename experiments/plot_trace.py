@@ -4,12 +4,14 @@ Overlay one or more averaged traces (``avg_*.npy``) on a single plot.
 
 Usage::
 
-    python3 plot_trace.py avg_0.npy avg_1.npy ...
+    python3 plot_trace.py avg__0.npy avg__1.npy ...
+    python3 plot_trace.py "OUTDIR/avg__*.npy"
 
 Each argument is a NumPy ``.npy`` file written by ``sc-experiment collect``.
 The magnitude (``np.absolute``) of every trace is plotted on shared axes.
 """
 
+import glob
 import os
 import sys
 
@@ -40,7 +42,11 @@ def main(argv=None):
 
     from matplotlib import pyplot as plt
 
-    traces = traces_for_plot(argv)
+    # The Windows command prompt does not expand wildcards.
+    files = []
+    for arg in argv:
+        files += sorted(glob.glob(arg)) or [arg]
+    traces = traces_for_plot(files)
     for label, magnitude in traces:
         plt.plot(magnitude, label=os.path.basename(label))
     if len(traces) > 1:

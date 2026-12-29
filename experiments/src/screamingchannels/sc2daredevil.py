@@ -5,23 +5,15 @@ import struct
 
 from os.path import abspath
 
-try:
-    from .load import load_traces, load_all
-except ImportError:  # allow running as a plain script
-    from load import load_traces, load_all
+from .load import generic_load
 
 
 def main(trace_directory, trace_name, number):
     trace_directory = abspath(trace_directory)
-    ptfile = '%s/pt_%s.txt' % (trace_directory, trace_name)
 
-    pt_data = load_all(ptfile, number=number)
-    traces = load_traces('%s/avg_%s' % (trace_directory, trace_name), number)
-
-    # Keep plaintexts and traces aligned (load_all already skips blank lines).
-    n = min(len(pt_data), traces.shape[0])
-    textin = np.array(pt_data[:n])
-    traces = traces[:n]
+    _fixed_key, plaintexts, _keys, traces = generic_load(
+        trace_directory, trace_name, number, average=False)
+    textin = np.array(plaintexts)
 
     assert traces.shape[0] == textin.shape[0]
 
@@ -51,8 +43,9 @@ def main(trace_directory, trace_name, number):
 
 if __name__ == '__main__':
     if len(sys.argv) < 2:
-        print("Usage: python3 %s TRACEDIR NAMEPATTERN [NUMBER]" % __file__)
-        exit(-1)
+        print("Usage: python3 -m screamingchannels.sc2daredevil "
+              "TRACEDIR NAMEPATTERN [NUMBER]")
+        sys.exit(-1)
     stop_trace = int(sys.argv[3]) if len(sys.argv) > 3 else 0
 
     main(sys.argv[1], sys.argv[2], stop_trace)

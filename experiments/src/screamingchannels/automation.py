@@ -1,295 +1,420 @@
 #!/usr/bin/env python3
 """
-Power-sweep automation for Screaming Channels (Python 3 / port edition).
+Unattended experiments: collect traces and attack them (sc-automate).
 
-Sweeps a set of TX power levels: for each, collects traces with
-``sc-experiment`` and then runs an attack grid with ``sc-attack`` using the
-port's own attacks (``cra`` by default, or ``tra_attack`` with a template).
+For each run and each transmission power of the target: set the power, collect
+the traces with sc-experiment, and attack them with sc-attack for an increasing
+number of traces. The profile must already exist (see "sc-attack profile").
 
-The old fork drove ``pcc``/``pdf`` profile attacks that do not exist in this
-port; this harness targets the port's CLI instead.
-
-The argv builders (:func:`build_collect_cmd`, :func:`build_attack_cmd`) and the
-trace counter (:func:`get_available_traces`) are pure and unit-tested. The
-subprocess sweep, the ``sudo`` prefix and the sysfs USB reset are side effects,
-guarded to Linux + root, and exercised only on real hardware.
+automation_compare.py (sc-automate-compare) is the variant that attacks the same
+traces with more than one algorithm.
 """
 
-import glob
+import dataclasses
+import json
 import os
-import platform
+import re
+import shutil
 import subprocess
+import sys
 import time
 from datetime import datetime
+from typing import Optional
 
 import click
+import serial
 
-# --- Configuration (edit these for a run) ----------------------------------
-
-NUM_RUNS = 10                 # number of runs (each a fresh random key)
-POWER_LEVELS = ['3']          # firmware TX power level digits to sweep
-TRACE_COUNTS = [1000, 2000, 3000, 4000, 5000]  # attack-grid trace counts
-
-DEVICE = '/dev/ttyACM0'
-RADIO = 'USRP_mini'
-CONFIG_FILE = 'config/PB_profile_build_26-03-12.json'
-TEMPLATE_DIR = None           # set to a template dir to run tra_attack instead of cra
-ATTACK_ALGO = 'cra'           # 'cra' or 'tra'
-DATE = datetime.now().strftime('%Y%m%d')
-BASE_TRACE_DIR = '../traces/'
-RESULTS_DIR = '../results/%s_attack_results/' % DATE
-NUM_COLLECTION_TRACES = 5000
-START_POINT = 0
-END_POINT = 500
-
-COLLECTION_TIMEOUT = 7200     # 2 hours; kills a hung sc-experiment collect
-ATTACK_TIMEOUT = 28800        # 8 hours
+from .load import count_traces
+from .reproduce import Radio, resolve_device
 
 POWER_LABELS = {
     '0': '+4 dBm', '1': '0 dBm', '2': '-4 dBm', '3': '-8 dBm',
     '4': '-12 dBm', '5': '-16 dBm', '6': '-20 dBm', '7': '-30 dBm',
 }
+ALGOS = ('pcc', 'pdf', 'cra')
 
 
-# --- Pure helpers (unit-tested) ---------------------------------------------
+@dataclasses.dataclass
+class Settings:
+    """Everything that can be changed in an automated experiment."""
+    config_file: Optional[str]
+    profile_dir: Optional[str] = None
+    device: str = '/dev/ttyACM0'
+    radio: str = 'USRP_mini'
+    radio_address: Optional[str] = None
+    algos: tuple = ('pcc',)
+    variable: str = 'p_xor_k'
+    num_runs: int = 10
+    power_levels: tuple = ('3',)
+    trace_counts: tuple = (1000, 2000, 3000, 4000, 5000)
+    start_point: int = 0
+    end_point: int = 500
+    norm: bool = True
+    bruteforce: bool = True
+    fixed_key: Optional[str] = None
+    key_file: Optional[str] = None
+    fixed_plaintext: Optional[str] = None
+    plaintext_file: Optional[str] = None
+    plot: bool = False
+    label: str = 'PB_' + datetime.now().strftime('%Y%m%d')
+    base_trace_dir: str = '../traces'
+    results_dir: str = '../results'
+    reuse_trace_dir: Optional[str] = None
+    collection_timeout: int = 7200      # seconds; kills a hung collection
+    attack_timeout: int = 28800         # seconds
+    sudo: bool = False
 
-def build_collect_cmd(radio, device, config_file, collection_dir,
-                      plot=False, fixed_key=None):
-    """Build the argv for a ``sc-experiment ... collect`` run (no sudo).
+    def num_collection_traces(self):
+        with open(self.config_file) as f:
+            return int(json.load(f)['collection']['num_points'])
 
-    ``plot`` defaults to False: an automated sweep must not pass ``--plot``, or
-    collection trips the ``num_traces_per_point <= 200`` assert and blocks on a
-    per-point ``plt.show()`` waiting for a human.
+    def collection_dir(self, power_level, run_id):
+        if self.reuse_trace_dir:
+            return self.reuse_trace_dir
+        return os.path.join(self.base_trace_dir, '%s_run%02d_TX_%s_%dTraces' % (
+            self.label, run_id, power_level, self.num_collection_traces()))
+
+    def results_root(self):
+        return os.path.join(self.results_dir, '%s_attack_results' % self.label)
+
+    def results_subdir(self, algo, power_level, run_id):
+        parts = [self.results_root()]
+        if len(self.algos) > 1:
+            parts.append(algo)
+        return os.path.join(*parts, 'run%02d_%s' % (run_id, power_level))
+
+
+# Commands
+
+def _tool(settings, module):
     """
-    cmd = [
-        'sc-experiment',
-        '--radio=%s' % radio,
-        '--device=%s' % device,
-        'collect',
-    ]
-    if plot:
+    Command for one of our tools.
+
+    Use this same Python, because sudo and Windows might not find the scripts.
+    """
+    prefix = ['sudo'] if settings.sudo else []
+    return prefix + [sys.executable, '-m', 'screamingchannels.' + module]
+
+
+def build_collect_cmd(settings, collection_dir):
+    cmd = _tool(settings, 'reproduce')
+    cmd += ['--radio=%s' % settings.radio, '--device=%s' % settings.device]
+    if settings.radio_address:
+        cmd.append('--radio-address=%s' % settings.radio_address)
+    cmd.append('collect')
+    if settings.plot:
         cmd.append('--plot')
-    if fixed_key is not None:
-        cmd.append('--fixed-key=%s' % fixed_key)
-    cmd.append(config_file)
-    cmd.append(collection_dir)
-    return cmd
+    for option in ('fixed_key', 'key_file', 'fixed_plaintext', 'plaintext_file'):
+        value = getattr(settings, option)
+        if value:
+            cmd.append('--%s=%s' % (option.replace('_', '-'), value))
+    return cmd + [settings.config_file, collection_dir]
 
 
-def build_attack_cmd(data_path, num_traces, start_point, end_point,
-                     algo="cra", template_dir=None):
-    """Build the argv for a ``sc-attack`` run against the port's CLI (no sudo).
-
-    ``algo="cra"`` runs the correlation attack; ``algo="tra"`` runs
-    ``tra_attack`` and requires ``template_dir`` (else ValueError, so the
-    harness never emits a broken command).
-    """
-    cmd = [
-        'sc-attack',
-        '--data-path=%s' % data_path,
-        '--num-traces=%d' % num_traces,
-        '--start-point', str(start_point),
-        '--end-point', str(end_point),
-    ]
-    if algo == "cra":
-        cmd.append('cra')
-    elif algo == "tra":
-        if not template_dir:
-            raise ValueError("tra attack requires a template_dir")
-        cmd.append('tra_attack')
-        cmd.append(template_dir)
-    else:
-        raise ValueError("unknown attack algo %r (expected 'cra' or 'tra')" % algo)
-    return cmd
+def build_attack_cmd(settings, algo, num_traces, collection_dir):
+    cmd = _tool(settings, 'attack')
+    if settings.norm:
+        cmd.append('--norm')
+    cmd += ['--data-path=%s' % collection_dir,
+            '--start-point', str(settings.start_point),
+            '--end-point', str(settings.end_point),
+            '--num-traces=%d' % num_traces]
+    if settings.bruteforce:
+        cmd.append('--bruteforce')
+    if algo == 'cra':
+        return cmd + ['cra']
+    return cmd + ['attack', settings.profile_dir,
+                  '--attack-algo', algo, '--variable', settings.variable]
 
 
-def get_available_traces(collection_dir):
-    """Count the ``avg_*.npy`` traces already collected in a directory."""
-    return len(glob.glob(os.path.join(collection_dir, 'avg_*.npy')))
-
-
-# --- Side-effecting shell (Linux + root; not unit-tested) -------------------
-
-def _is_linux_root():
-    return platform.system() == "Linux" and hasattr(os, "geteuid") and os.geteuid() == 0
-
-
-def _sudo_prefix():
-    """['sudo'] on Linux+root, else [] with a warning the caller can heed."""
-    if _is_linux_root():
-        return ['sudo']
-    print("  NOTE: not Linux+root; running without sudo (elevate manually if needed).")
-    return []
-
+# Target device
 
 def usb_reset_dut(device):
-    """Reset the USB device behind ``device`` via sysfs authorized toggle.
+    """Reset the USB device behind the serial port, as if it were replugged.
 
-    Linux + root only (equivalent to unplugging/replugging the DUT); a no-op
-    with a warning elsewhere.
+    It uses sysfs, so it works only on Linux and as root.
     """
-    if not _is_linux_root():
-        print("  WARNING: USB reset requires Linux + root; skipping.")
+    if not sys.platform.startswith('linux'):
+        print("  WARNING: USB reset is only possible on Linux. Replug the target.")
         return
-    tty_name = os.path.basename(device)
-    sysfs_tty = '/sys/class/tty/%s/device' % tty_name
     try:
-        usb_interface = os.path.realpath(sysfs_tty)
-        usb_device_dir = os.path.dirname(usb_interface)
-        authorized = os.path.join(usb_device_dir, 'authorized')
+        interface = os.path.realpath(
+            '/sys/class/tty/%s/device' % os.path.basename(device))
+        authorized = os.path.join(os.path.dirname(interface), 'authorized')
         print("  USB reset: toggling %s" % authorized)
         with open(authorized, 'w') as f:
             f.write('0')
         time.sleep(1)
         with open(authorized, 'w') as f:
             f.write('1')
-        time.sleep(4)
+        time.sleep(4)  # wait for re-enumeration and firmware boot
         print("  USB reset complete.")
-    except Exception as e:
+    except OSError as e:
         print("  WARNING: USB reset failed (%s). Manual intervention may be needed." % e)
 
 
 def set_power(device, power_level, retries=3):
-    """Send the TX power level to the device over serial, with USB-reset recovery."""
-    import serial
-    import serial.serialutil
+    """Send power level command to device via serial, with USB-reset recovery.
+
+    The firmware protocol is:
+      1. Send 'p' to enter power-setting mode, read the response
+      2. Send a digit '0'-'7' to select the TX power level, read the response
+    """
     for attempt in range(1, retries + 1):
         try:
-            with serial.Serial(device, 115200, timeout=2) as ser:
+            with serial.Serial(resolve_device(device), 115200, timeout=2) as ser:
                 ser.write(b'p')
-                resp1 = ser.readline()
+                resp1 = ser.readline()  # consume firmware prompt before sending digit
                 ser.write(power_level.encode())
-                resp2 = ser.readline()
+                resp2 = ser.readline()  # consume firmware acknowledgement
                 while ser.in_waiting:
                     ser.read(ser.in_waiting)
             if resp1 or resp2:
-                print("Set power to level %s (%s)"
-                      % (power_level, POWER_LABELS.get(power_level, '?')))
-                return
+                print("Set power to level %s (%s)" % (power_level, POWER_LABELS[power_level]))
+                print("  Device responses: %r / %r" % (resp1.strip(), resp2.strip()))
+                return True
             print("  set_power attempt %d: no response from DUT (firmware wedged?)" % attempt)
-        except (serial.serialutil.SerialException, OSError) as e:
+        except (serial.SerialException, OSError) as e:
             print("  set_power attempt %d failed: %s" % (attempt, e))
+
         if attempt < retries:
             print("  Attempting USB reset to recover DUT...")
             usb_reset_dut(device)
+
     print("  ERROR: Failed to set power to level %s after %d attempts." % (power_level, retries))
+    return False
 
 
-def collect_traces(power_level, collection_dir, retries=2):
-    """Run a collection with timeout and USB-reset recovery."""
-    cmd = _sudo_prefix() + build_collect_cmd(RADIO, DEVICE, CONFIG_FILE, collection_dir)
-    print("\n%s\nCollecting traces at power %s -> %s\n%s"
-          % ('=' * 50, power_level, collection_dir, '=' * 50))
-    log_file = os.path.join(collection_dir, 'collection_log.txt')
-    for attempt in range(1, retries + 1):
-        with open(log_file, 'w') as f:
-            try:
-                result = subprocess.run(cmd, stdout=f, stderr=f, timeout=COLLECTION_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                print("  WARNING: collection timed out (attempt %d)" % attempt)
-                if attempt < retries:
-                    usb_reset_dut(DEVICE)
-                    set_power(DEVICE, power_level)
-                    time.sleep(2)
-                continue
-        if result.returncode != 0:
-            print("  WARNING: collection may have failed (attempt %d); see %s" % (attempt, log_file))
-            if attempt < retries:
-                usb_reset_dut(DEVICE)
-                set_power(DEVICE, power_level)
-                time.sleep(2)
-        else:
-            print("Collection complete for %s" % power_level)
-            return
-    print("  ERROR: Collection failed for %s after %d attempts." % (power_level, retries))
+# Steps
 
-
-def run_attack(power_level, num_traces, collection_dir, results_subdir):
-    """Run one attack (cra or tra_attack) and record its output."""
-    cmd = _sudo_prefix() + build_attack_cmd(
-        collection_dir, num_traces, START_POINT, END_POINT,
-        algo=ATTACK_ALGO, template_dir=TEMPLATE_DIR)
-    result_file = os.path.join(results_subdir,
-                               'attack_%s_%dtraces.txt' % (power_level, num_traces))
-    print("  Running attack: %s | %d traces -> %s" % (power_level, num_traces, result_file))
-    with open(result_file, 'w') as f:
+def run_logged(cmd, log_file, timeout):
+    """Run a command, with its output in a file. Return its exit code, or None
+    if it was killed because of the timeout."""
+    with open(log_file, 'w') as f:
         try:
-            subprocess.run(cmd, stdout=f, stderr=f, timeout=ATTACK_TIMEOUT)
+            return subprocess.run(cmd, stdout=f, stderr=f, timeout=timeout).returncode
         except subprocess.TimeoutExpired:
-            print("  TIMEOUT: attack at %s/%d traces killed" % (power_level, num_traces))
+            return None
 
 
-def run_attack_grid(power_level, collection_dir, results_subdir):
-    available = get_available_traces(collection_dir)
-    for num_traces in TRACE_COUNTS:
-        if num_traces > available:
-            print("Skipping %d - only %d traces available" % (num_traces, available))
-            continue
-        run_attack(power_level, num_traces, collection_dir, results_subdir)
-
-
-def create_folders(power_level, run_id=None):
-    if run_id is not None and NUM_RUNS > 1:
-        collection_dir = '%s%s_run%02d_TX_%s_%dTraces/' % (
-            BASE_TRACE_DIR, DATE, run_id, power_level, NUM_COLLECTION_TRACES)
-        results_subdir = '%srun%02d_%s/' % (RESULTS_DIR, run_id, power_level)
-    else:
-        collection_dir = '%s%s_attack_TX_%s_%dTraces/' % (
-            BASE_TRACE_DIR, DATE, power_level, NUM_COLLECTION_TRACES)
-        results_subdir = '%s%s/' % (RESULTS_DIR, power_level)
+def collect_traces(settings, power_level, collection_dir, retries=2):
+    """Collect, with timeout and USB-reset recovery. Return True on success."""
     os.makedirs(collection_dir, exist_ok=True)
+    log_file = os.path.join(collection_dir, 'collection_log.txt')
+    print("Collecting %d traces at power %s -> %s" % (
+        settings.num_collection_traces(), power_level, collection_dir))
+
+    for attempt in range(1, retries + 1):
+        if set_power(settings.device, power_level):
+            time.sleep(2)  # let the device settle
+            code = run_logged(build_collect_cmd(settings, collection_dir),
+                              log_file, settings.collection_timeout)
+            if code == 0:
+                print("  Collection complete.")
+                return True
+            print("  WARNING: collection %s (attempt %d), check %s" % (
+                "timed out" if code is None else "failed", attempt, log_file))
+        if attempt < retries:
+            print("  Attempting USB reset to recover DUT...")
+            usb_reset_dut(settings.device)
+
+    print("  ERROR: Collection failed after %d attempts." % retries)
+    return False
+
+
+def summarize_attack(output):
+    """The interesting part of the output of sc-attack, in one line."""
+    if 'KEY FOUND' in output:
+        return '*** KEY FOUND ***'
+    match = re.search(r'NUMBER OF CORRECT BYTES: (\d+)', output)
+    if match:
+        if match.group(1) == '16':
+            return '*** KEY FOUND *** (all the bytes are correct)'
+        return match.group(0)
+    return 'no result, check the log'
+
+
+def attack_traces(settings, algo, power_level, collection_dir, results_subdir):
+    """Attack with an increasing number of traces."""
     os.makedirs(results_subdir, exist_ok=True)
-    print("Created folders:\n  %s\n  %s" % (collection_dir, results_subdir))
-    return collection_dir, results_subdir
+    available = count_traces(collection_dir)
+    for num_traces in settings.trace_counts:
+        if num_traces > available:
+            print("  Skipping %d - only %d traces available" % (num_traces, available))
+            continue
+        log_file = os.path.join(results_subdir, 'attack_%s_%s_%dtraces.txt' % (
+            algo, power_level, num_traces))
+        code = run_logged(build_attack_cmd(settings, algo, num_traces, collection_dir),
+                          log_file, settings.attack_timeout)
+        if code is None:
+            result = 'TIMEOUT, killed after %d s' % settings.attack_timeout
+        else:
+            with open(log_file, errors='replace') as f:
+                result = summarize_attack(f.read())
+        print("  [%s] %d traces: %s -> %s" % (algo, num_traces, result, log_file))
+
+
+def run_experiment(settings, collect_first=False):
+    """
+    Run the whole experiment.
+
+    With collect_first, collect the traces of all the runs before attacking any
+    of them, to minimize the variation of the radio environment.
+    """
+    os.makedirs(settings.results_root(), exist_ok=True)
+    progress_log = os.path.join(settings.results_root(), 'progress.log')
+
+    def progress(text):
+        with open(progress_log, 'a') as f:
+            f.write("%s at %s\n" % (text, datetime.now()))
+
+    steps = [(run_id, power_level) for run_id in range(1, settings.num_runs + 1)
+             for power_level in settings.power_levels]
+
+    def collect(run_id, power_level):
+        print("\n%s\n[COLLECT] run %d/%d, power %s" % (
+            '#' * 50, run_id, settings.num_runs, power_level))
+        collection_dir = settings.collection_dir(power_level, run_id)
+        if settings.reuse_trace_dir:
+            print("Reusing the traces in %s" % collection_dir)
+            return
+        ok = collect_traces(settings, power_level, collection_dir)
+        progress("[collect] run%02d %s %s" % (run_id, power_level, "done" if ok else "FAILED"))
+
+    def attack(run_id, power_level):
+        for algo in settings.algos:
+            print("\n[ATTACK %s] run %d/%d, power %s" % (
+                algo, run_id, settings.num_runs, power_level))
+            attack_traces(settings, algo, power_level,
+                          settings.collection_dir(power_level, run_id),
+                          settings.results_subdir(algo, power_level, run_id))
+            progress("[%s] run%02d %s done" % (algo, run_id, power_level))
+
+    if collect_first:
+        for step in steps:
+            collect(*step)
+        for step in steps:
+            attack(*step)
+    else:
+        for step in steps:
+            collect(*step)
+            attack(*step)
+
+    print("\n%s\nAll runs complete! Results saved to: %s" % (
+        '=' * 50, settings.results_root()))
+
+
+# Command line
+
+def _csv(choices=None, convert=str):
+    def callback(_ctx, _param, value):
+        try:
+            values = tuple(convert(v.strip()) for v in value.split(',') if v.strip())
+        except ValueError:
+            raise click.BadParameter("expected a comma-separated list of numbers")
+        for v in values:
+            if choices is not None and v not in choices:
+                raise click.BadParameter("%s is not one of %s" % (v, ", ".join(choices)))
+        if not values:
+            raise click.BadParameter("the list is empty")
+        return values
+    return callback
+
+
+def _needs_sudo():
+    """By default use sudo as a normal user on Linux, for radio and serial."""
+    return (sys.platform.startswith('linux') and os.geteuid() != 0
+            and shutil.which('sudo') is not None)
+
+
+def experiment_options(algos, num_runs):
+    """Options in common between sc-automate and sc-automate-compare."""
+    path = click.Path(exists=True, dir_okay=False)
+    folder = click.Path(exists=True, file_okay=False)
+    options = [
+        click.option("--config-file", type=path,
+                     help="Configuration for sc-experiment. Its num_points is "
+                          "the number of traces to collect."),
+        click.option("--profile-dir", type=folder,
+                     help="Profile made with 'sc-attack profile', for pcc and pdf."),
+        click.option("--device", default=Settings.device, show_default=True,
+                     help="Serial port of the target."),
+        click.option("--radio", default=Settings.radio, show_default=True,
+                     type=click.Choice([r.name for r in Radio if r != Radio.file])),
+        click.option("--radio-address", help="Passed to sc-experiment."),
+        click.option("--algos", default=algos, show_default=True, callback=_csv(ALGOS),
+                     help="Attacks to run on each set of traces (%s)." % ", ".join(ALGOS)),
+        click.option("--variable", default=Settings.variable, show_default=True,
+                     help="Variable to attack with pcc and pdf."),
+        click.option("--num-runs", default=num_runs, show_default=True,
+                     help="Number of collections (each with a different random "
+                          "key, unless you fix it)."),
+        click.option("--power-levels", default=",".join(Settings.power_levels),
+                     show_default=True, callback=_csv(tuple(POWER_LABELS)),
+                     help="Transmission powers of the target, from 0 (+4 dBm) to 7 (-30 dBm)."),
+        click.option("--trace-counts", show_default=True,
+                     default=",".join(map(str, Settings.trace_counts)),
+                     callback=_csv(convert=int), help="How many traces to attack with."),
+        click.option("--start-point", default=Settings.start_point, show_default=True),
+        click.option("--end-point", default=Settings.end_point, show_default=True),
+        click.option("--norm/--no-norm", default=True, show_default=True,
+                     help="Normalize the traces."),
+        click.option("--bruteforce/--no-bruteforce", default=True, show_default=True,
+                     help="Key enumeration, if the attack does not find the full key."),
+        click.option("--fixed-key", help="Same key (32 hex characters) for all the runs."),
+        click.option("--key-file", type=path, help="Read the key from a file."),
+        click.option("--fixed-plaintext",
+                     help="Same plaintext (32 hex characters) for all the traces."),
+        click.option("--plaintext-file", type=path,
+                     help="Read the plaintexts from a file, one per line."),
+        click.option("--plot/--no-plot", default=False, show_default=True,
+                     help="Show each point during the collection (it waits for you "
+                          "to close the plot)."),
+        click.option("--label", default=Settings.label, show_default=True,
+                     help="Prefix of the folders for traces and results."),
+        click.option("--base-trace-dir", default=Settings.base_trace_dir, show_default=True),
+        click.option("--results-dir", default=Settings.results_dir, show_default=True),
+        click.option("--reuse-trace-dir", type=folder,
+                     help="Attack the traces in this folder instead of collecting."),
+        click.option("--collection-timeout", default=Settings.collection_timeout,
+                     show_default=True, help="Seconds."),
+        click.option("--attack-timeout", default=Settings.attack_timeout,
+                     show_default=True, help="Seconds."),
+        click.option("--sudo/--no-sudo", default=None,
+                     help="Run the tools with sudo [default: only on Linux, "
+                          "if you are not root]."),
+    ]
+
+    def decorator(f):
+        for option in reversed(options):
+            f = option(f)
+        return f
+    return decorator
+
+
+def make_settings(options):
+    """Check the options before starting something that takes hours."""
+    if options['sudo'] is None:
+        # No need for special permissions when there is no hardware involved.
+        options['sudo'] = _needs_sudo() and not options['reuse_trace_dir']
+    settings = Settings(**options)
+    if settings.reuse_trace_dir:
+        if settings.num_runs != 1:
+            print("Reusing traces: only one run")
+            settings.num_runs = 1
+        settings.power_levels = settings.power_levels[:1]
+    elif not settings.config_file:
+        raise click.UsageError("--config-file is needed to collect traces")
+    if set(settings.algos) & {'pcc', 'pdf'} and not settings.profile_dir:
+        raise click.UsageError("--profile-dir is needed for pcc and pdf")
+    return settings
 
 
 @click.command()
-@click.option("--device", default=DEVICE, show_default=True)
-@click.option("--radio", default=RADIO, show_default=True)
-@click.option("--config-file", default=CONFIG_FILE, show_default=True)
-@click.option("--template-dir", default=TEMPLATE_DIR,
-              help="Template directory for tra_attack; required with --algo=tra.")
-@click.option("--algo", type=click.Choice(["cra", "tra"]), default=ATTACK_ALGO,
-              show_default=True, help="Which port attack to run per grid point.")
-@click.option("--num-runs", default=NUM_RUNS, show_default=True)
-@click.option("--power-levels", default=",".join(POWER_LEVELS), show_default=True,
-              help="Comma-separated firmware power-level digits.")
-def main(device, radio, config_file, template_dir, algo, num_runs, power_levels):
-    """Sweep power levels: collect traces then run the attack grid for each."""
-    global DEVICE, RADIO, CONFIG_FILE, TEMPLATE_DIR, ATTACK_ALGO, NUM_RUNS, POWER_LEVELS
-    DEVICE = device
-    RADIO = radio
-    CONFIG_FILE = config_file
-    TEMPLATE_DIR = template_dir
-    ATTACK_ALGO = algo
-    NUM_RUNS = num_runs
-    POWER_LEVELS = [p for p in power_levels.split(",") if p]
-
-    if ATTACK_ALGO == "tra" and not TEMPLATE_DIR:
-        raise click.UsageError("--algo=tra requires --template-dir")
-
-    os.makedirs(RESULTS_DIR, exist_ok=True)
-    progress_log = os.path.join(RESULTS_DIR, 'progress.log')
-
-    for run_id in range(1, NUM_RUNS + 1):
-        if NUM_RUNS > 1:
-            print("\n%s\nRUN %d/%d\n%s" % ('*' * 50, run_id, NUM_RUNS, '*' * 50))
-        for power_level in POWER_LEVELS:
-            print("\n%s\nStarting power level: %s\n%s" % ('#' * 50, power_level, '#' * 50))
-            collection_dir, results_subdir = create_folders(power_level, run_id)
-            set_power(DEVICE, power_level)
-            time.sleep(2)
-            run_start = time.time()
-            collect_traces(power_level, collection_dir)
-            print("\nRunning attack grid for %s..." % power_level)
-            run_attack_grid(power_level, collection_dir, results_subdir)
-            run_elapsed = time.time() - run_start
-            with open(progress_log, 'a') as f:
-                f.write("run%02d %s completed at %s (%.0fs)\n"
-                        % (run_id, power_level, datetime.now(), run_elapsed))
-            print("Completed %s (run %d, %.0fs)" % (power_level, run_id, run_elapsed))
-
-    print("\n%s\nAll runs complete! Results in %s\n%s" % ('=' * 50, RESULTS_DIR, '=' * 50))
+@experiment_options(algos="pcc", num_runs=10)
+def main(**options):
+    """Collect traces and attack them, for several runs and power levels."""
+    run_experiment(make_settings(options))
 
 
 if __name__ == '__main__':

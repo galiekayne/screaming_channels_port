@@ -10,35 +10,29 @@ comparison.
 Usage examples
 --------------
 # Single dataset SNR (one byte):
-  python snr_compare.py --data-path ../traces/run01/
+  sc-snr --data-path ../traces/run01/
 
 # All 16 key bytes summary:
-  python snr_compare.py --data-path ../traces/run01/ --all-bytes
+  sc-snr --data-path ../traces/run01/ --all-bytes
 
 # Compare two datasets (e.g. baseline vs CW injection), all bytes:
-  python snr_compare.py \
+  sc-snr \
       --data-path  ../traces/baseline/ \
       --data-path2 ../traces/cw_on/   \
       --label1 "No CW" --label2 "CW On" \
       --all-bytes
 
 # Limit traces / sample window:
-  python snr_compare.py --data-path ../traces/run01/ \
+  sc-snr --data-path ../traces/run01/ \
       --num-traces 500 --start-point 0 --end-point 400
 """
 
 import click
 import numpy as np
 import os
-import sys
 from matplotlib import pyplot as plt
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
-try:
-    from .load import load_all, load_one, load_traces
-except (ImportError, ValueError, SystemError):
-    from load import load_all, load_one, load_traces
+from .load import count_traces, load_all, load_traces
 
 
 # AES S-box
@@ -66,7 +60,7 @@ def compute_waveform_snr(traces):
     """Per-sample waveform SNR: mean²/variance across repeated identical traces.
 
     Works with fixed key + fixed plaintext.  Higher = more consistent signal.
-    Returns snr array of shape (T,) and the scalar mean SNR.
+    Returns snr array of shape (T,).
     """
     signal = np.mean(traces, axis=0)
     noise_var = np.var(traces, axis=0)
@@ -146,17 +140,34 @@ def compute_known_key_correlation(traces, plaintexts, key_byte, byte_index):
     return np.abs(corr)
 
 
-def load_dataset(data_path, num_traces, start_point, end_point, name=''):
-    """Load traces and plaintexts from a collection directory."""
-    pt_file = os.path.join(data_path, 'pt_%s.txt' % name)
-    key_file = os.path.join(data_path, 'key_%s.txt' % name)
-    trace_prefix = os.path.join(data_path, 'avg_%s' % name)
+def load_dataset(data_path, num_traces, start_point, end_point, name='',
+                 key_file=None):
+    """
+    Load traces, plaintexts, and key from a collection directory.
 
-    plaintexts = load_all(pt_file)
-    n = num_traces if num_traces > 0 else len(plaintexts)
-    traces = load_traces(trace_prefix, n, start_point, end_point)
+    Empty traces (errors during collection) are discarded.
+    """
+    n = num_traces if num_traces > 0 else count_traces(data_path, name)
+    traces = load_traces(os.path.join(data_path, 'avg_%s' % name), n,
+                         start_point, end_point)
+    usable = [i for i in range(n) if traces[i].any()]
+    if not usable:
+        raise click.ClickException("No usable trace in %s" % data_path)
+    traces = traces[usable]
 
-    key = load_one(key_file)
+    # Both files are empty for background noise.
+    plaintexts = load_all(os.path.join(data_path, 'pt_%s.txt' % name))
+    keys = load_all(key_file or os.path.join(data_path, 'key_%s.txt' % name))
+    key = keys[0] if keys else None
+    if len(plaintexts) == 1:
+        plaintexts = plaintexts * n
+    plaintexts = [plaintexts[i] for i in usable] if plaintexts else None
+    if plaintexts and len(keys) > 1:
+        # The key changes for each trace. The S-box input is plaintext ^ key, so
+        # we can move the difference to the plaintext and use only the first key.
+        plaintexts = [[p ^ k ^ k0 for p, k, k0 in zip(pt, keys[i], key)]
+                      for i, pt in zip(usable, plaintexts)]
+
     print("Loaded %d traces (%d sample points) from %s" % (
         traces.shape[0], traces.shape[1], data_path))
     return traces, plaintexts, key
@@ -191,16 +202,21 @@ def main(data_path, key_file, data_path2, key_file2,
     """Compute and compare SNR and known-key correlation across trace datasets."""
 
     # --- Load datasets ---
-    traces1, pt1, key1 = load_dataset(data_path, num_traces, start_point, end_point, name)
+    traces1, pt1, key1 = load_dataset(data_path, num_traces, start_point,
+                                      end_point, name, key_file)
     traces2, pt2, key2 = None, None, None
     if data_path2:
-        traces2, pt2, key2 = load_dataset(data_path2, num_traces, start_point, end_point, name)
+        traces2, pt2, key2 = load_dataset(data_path2, num_traces, start_point,
+                                          end_point, name, key_file2)
 
     if waveform:
         _run_waveform(traces1, traces2, label1, label2, save)
         return
 
-    byte_range = range(16) if all_bytes else [byte_index]
+    for path, pt, key in ((data_path, pt1, key1), (data_path2, pt2, key2)):
+        if path and (not pt or not key):
+            raise click.UsageError("There are no plaintexts or keys in %s, only "
+                                   "--waveform is possible" % path)
 
     if all_bytes:
         _run_all_bytes(traces1, pt1, key1, traces2, pt2, key2,

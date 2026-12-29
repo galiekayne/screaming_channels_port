@@ -34,6 +34,7 @@ SRC_FILES += \
   $(PROJ_DIR)/radio_test.c \
   $(SDK_ROOT)/components/toolchain/gcc/gcc_startup_nrf52.S \
   $(SDK_ROOT)/components/toolchain/system_nrf52.c \
+  $(SDK_ROOT)/components/drivers_nrf/hal/nrf_ecb.c \
   $(SDK_ROOT)/external/tiny-AES128/aes.c
 
 # Include folders common to all targets
@@ -62,6 +63,7 @@ INC_FOLDERS += \
   $(SDK_ROOT)/components/toolchain/gcc \
   $(SDK_ROOT)/components/toolchain \
   $(SDK_ROOT)/components/drivers_nrf/common \
+  $(SDK_ROOT)/components/drivers_nrf/hal \
   $(SDK_ROOT)/external/tiny-AES128
 
 # Libraries common to all targets

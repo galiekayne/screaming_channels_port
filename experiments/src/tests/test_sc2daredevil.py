@@ -12,6 +12,7 @@ def test_main_writes_tracefile_and_plaintext(tmp_path, monkeypatch):
     # seed plaintext file (hex lines) and avg_*.npy trace files
     with open(tmp_path / "pt_.txt", "w") as f:
         f.write("\n".join("%032x" % i for i in range(number)))
+    (tmp_path / "key_.txt").write_text("00" * 16)
     for i in range(number):
         np.save(str(tmp_path / f"avg__{i}.npy"),
                 np.arange(trace_len, dtype=np.float32) + i)
