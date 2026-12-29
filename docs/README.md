@@ -361,6 +361,10 @@ setup, too.
 
 [<em><small>Back to top</small></em>]({{ "/" | absolute_url }})
 
+***New here?*** [RUNNING.md](https://github.com/galiekayne/screaming_channels_port/blob/master/docs/RUNNING.md)
+is a short step-by-step guide for Linux and Windows, including how to talk to
+the target with minicom.
+
 1. [Install](#Install)
 1. [Firmware](#Firmware)
 1. [Regulation](#Regulation)

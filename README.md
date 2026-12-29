@@ -6,7 +6,8 @@ Novel side-channel vector in mixed-signal chips with radio transceivers.
 
 This version of the code runs on Python 3, on Windows, Linux, and macOS, and works
 with the HackRF (also Pro), bladeRF, USRP, and PlutoSDR through SoapySDR. Start from
-[experiments/README.md](experiments/README.md) to install and use it.
+the [step-by-step guide](docs/RUNNING.md), or see
+[experiments/README.md](experiments/README.md) for the reference of the tools.
 
 * [Detailed Instructions to Reproduce Academic Papers at CCS18 and CHES20](https://eurecom-s3.github.io/screaming_channels/)
 <!--* [Webpage](http://s3.eurecom.fr/tools/screaming_channels/)-->

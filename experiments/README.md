@@ -17,7 +17,8 @@ is the original one, and existing configurations, profiles, and traces still wor
 | `sc-automate-compare` | The same, comparing attack algorithms on identical traces |
 | `plot_trace.py` | Plot one or more traces |
 
-All of them have `--help`.
+All of them have `--help`. For a walkthrough, see the
+[step-by-step guide](../docs/RUNNING.md).
 
 ## Install
 
