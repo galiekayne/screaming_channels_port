@@ -160,6 +160,10 @@ results go to `../traces` and `../results`. `sc-automate-compare` has the same
 options, but it does all the collections first and then attacks each of them with
 both `pcc` and `pdf`. With `--reuse-trace-dir` they attack existing traces.
 
+It does not overwrite existing traces: to repeat an experiment on the same day,
+choose another `--label`. If a collection fails, its partial traces are discarded
+and it is repeated once.
+
 On Linux, if you are not root, the tools run with `sudo` (see `--no-sudo`). If the
 target stops answering, it is reset through the USB port: this works only on Linux
 and as root, otherwise you have to replug it.

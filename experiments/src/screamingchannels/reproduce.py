@@ -299,8 +299,12 @@ def resolve_device(requested):
     if requested and os.path.exists(requested):
         return requested
     ports = list(serial.tools.list_ports.comports())
+    # The names of the ports on Windows are not files.
+    if requested and requested.lower() in [p.device.lower() for p in ports]:
+        return requested
     if ports:
-        chosen = ports[0].device
+        # The target is on USB (it has a vendor id), unlike a built-in port.
+        chosen = ([p for p in ports if p.vid is not None] or ports)[0].device
         l.warning("Serial device %s not found; using detected port %s", requested, chosen)
         return chosen
     return requested

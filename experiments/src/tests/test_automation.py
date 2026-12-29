@@ -163,3 +163,47 @@ def test_mistakes_are_found_before_starting(config, args, message):
 def test_config_file_is_needed(tmp_path):
     result = CliRunner().invoke(automation.main, ["--profile-dir", str(tmp_path)])
     assert result.exit_code == 2 and "--config-file is needed" in result.output
+
+
+def test_existing_traces_are_not_overwritten(tmp_path, config, monkeypatch):
+    runs = Runs(monkeypatch)
+    old = tmp_path / "traces" / "T_run01_TX_3_5000Traces"
+    old.mkdir(parents=True)
+    np.save(old / "avg__0.npy", [7])
+    result = invoke(automation.main, tmp_path, config, "--num-runs", "1")
+    assert result.exit_code == 2 and "already has traces" in result.output
+    assert runs.commands == [] and np.load(old / "avg__0.npy") == [7]
+
+
+def test_retry_does_not_keep_traces_of_the_failed_attempt(tmp_path, config, monkeypatch):
+    # The key changes at each attempt, so the traces cannot be mixed.
+    Runs(monkeypatch)
+    saved = [15, 5]
+
+    def fail(cmd, _log_file, _timeout):
+        for i in range(saved.pop(0)):
+            np.save("%s/avg__%d.npy" % (cmd[-1], i), [1])
+        return 1
+    monkeypatch.setattr(automation, "run_logged", fail)
+    folder = tmp_path / "c"
+    assert not automation.collect_traces(Settings(config), "3", str(folder))
+    assert automation.count_traces(str(folder)) == 5
+
+
+def test_timeout(tmp_path):
+    sleep = [sys.executable, "-c", "import time; time.sleep(30)"]
+    assert automation.run_logged(sleep, str(tmp_path / "log"), 0.2) is None
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="uses sudo")
+def test_timeout_with_sudo(tmp_path, monkeypatch):
+    # We may not kill a process of root: timeout(1) has to do it, inside sudo.
+    fake = tmp_path / "sudo"
+    fake.write_text('#!/bin/sh\necho "$@" > %s\nexec "$@"\n' % (tmp_path / "args"))
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
+    cmd = ["sudo", sys.executable, "-c", "import time; time.sleep(30)"]
+    assert automation.run_logged(cmd, str(tmp_path / "log"), 1) is None
+    assert (tmp_path / "args").read_text().startswith("timeout ")
+    ok = ["sudo", sys.executable, "-c", "raise SystemExit(3)"]
+    assert automation.run_logged(ok, str(tmp_path / "log"), 10) == 3

@@ -11,6 +11,7 @@ traces with more than one algorithm.
 """
 
 import dataclasses
+import glob
 import json
 import os
 import re
@@ -191,10 +192,21 @@ def run_logged(cmd, log_file, timeout):
     """Run a command, with its output in a file. Return its exit code, or None
     if it was killed because of the timeout."""
     with open(log_file, 'w') as f:
+        if cmd[0] == 'sudo':
+            # A normal user cannot kill a process of root, so do it inside sudo.
+            # The exit code is 124, or 137 if the process ignored SIGTERM.
+            cmd = ['sudo', 'timeout', '--kill-after=10', str(timeout)] + cmd[1:]
+            code = subprocess.run(cmd, stdout=f, stderr=f).returncode
+            return None if code in (124, 137, -9) else code
         try:
             return subprocess.run(cmd, stdout=f, stderr=f, timeout=timeout).returncode
         except subprocess.TimeoutExpired:
             return None
+
+
+def remove_traces(collection_dir):
+    for f in glob.glob(os.path.join(glob.escape(collection_dir), '*.npy')):
+        os.remove(f)
 
 
 def collect_traces(settings, power_level, collection_dir, retries=2):
@@ -205,6 +217,9 @@ def collect_traces(settings, power_level, collection_dir, retries=2):
         settings.num_collection_traces(), power_level, collection_dir))
 
     for attempt in range(1, retries + 1):
+        # Each attempt has new keys and plaintexts: do not mix their traces.
+        # (run_experiment has checked that there are no older traces here.)
+        remove_traces(collection_dir)
         if set_power(settings.device, power_level):
             time.sleep(2)  # let the device settle
             code = run_logged(build_collect_cmd(settings, collection_dir),
@@ -261,15 +276,23 @@ def run_experiment(settings, collect_first=False):
     With collect_first, collect the traces of all the runs before attacking any
     of them, to minimize the variation of the radio environment.
     """
+    steps = [(run_id, power_level) for run_id in range(1, settings.num_runs + 1)
+             for power_level in settings.power_levels]
+
+    if not settings.reuse_trace_dir:
+        for run_id, power_level in steps:
+            collection_dir = settings.collection_dir(power_level, run_id)
+            if count_traces(collection_dir) > 0:
+                raise click.UsageError(
+                    "%s already has traces. Choose another --label, or attack "
+                    "them with --reuse-trace-dir." % collection_dir)
+
     os.makedirs(settings.results_root(), exist_ok=True)
     progress_log = os.path.join(settings.results_root(), 'progress.log')
 
     def progress(text):
         with open(progress_log, 'a') as f:
             f.write("%s at %s\n" % (text, datetime.now()))
-
-    steps = [(run_id, power_level) for run_id in range(1, settings.num_runs + 1)
-             for power_level in settings.power_levels]
 
     def collect(run_id, power_level):
         print("\n%s\n[COLLECT] run %d/%d, power %s" % (

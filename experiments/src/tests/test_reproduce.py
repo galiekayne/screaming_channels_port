@@ -1,6 +1,7 @@
 import glob
 import json
 import os
+import types
 
 import numpy as np
 import pytest
@@ -277,12 +278,18 @@ def test_background(collect, soapy, tmp_path):  # noqa: F811
     assert (out / "pt_.txt").read_text() == (out / "key_.txt").read_text() == ""
 
 
-def test_resolve_device_falls_back_when_missing(monkeypatch):
-    class _Port:
-        device = "COM3"
+@pytest.mark.parametrize("requested,expected", [
+    ("COM7", "COM7"),
+    ("com7", "com7"),
+    ("/dev/ttyACM0", "COM5"),   # the default does not exist: first USB port
+])
+def test_resolve_device_on_windows(monkeypatch, requested, expected):
+    ports = [types.SimpleNamespace(device="COM1", vid=None),
+             types.SimpleNamespace(device="COM5", vid=0x1366),
+             types.SimpleNamespace(device="COM7", vid=0x1366)]
     monkeypatch.setattr(reproduce.os.path, "exists", lambda p: False)
-    monkeypatch.setattr(reproduce.serial.tools.list_ports, "comports", lambda: [_Port()])
-    assert reproduce.resolve_device("/dev/ttyACM0") == "COM3"
+    monkeypatch.setattr(reproduce.serial.tools.list_ports, "comports", lambda: ports)
+    assert reproduce.resolve_device(requested) == expected
 
 
 def test_paper_commands_keep_their_names():
